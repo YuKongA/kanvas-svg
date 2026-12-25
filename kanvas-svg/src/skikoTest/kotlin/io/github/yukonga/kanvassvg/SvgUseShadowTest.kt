@@ -214,6 +214,7 @@ class SvgUseShadowTest {
 
     private fun render(body: String, width: Int = 40, height: Int = 16): PixelMap = assertNotNull(renderSvgImage(
         "<svg xmlns='http://www.w3.org/2000/svg' width='$width' height='$height'>$body</svg>".encodeToByteArray(),
-        maxBytes = 4096, maxSide = 100, rasterSide = width,
+        SvgParseOptions { maxBytes = 4096 },
+        SvgRenderOptions { maxLayoutSide = 100; maxRasterSide = width },
     )).bitmap.toPixelMap()
 }

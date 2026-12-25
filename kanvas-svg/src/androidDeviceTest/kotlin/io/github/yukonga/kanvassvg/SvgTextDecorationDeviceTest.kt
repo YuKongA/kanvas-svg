@@ -51,6 +51,8 @@ class SvgTextDecorationDeviceTest {
             </font></defs>
             $content
         </svg>
-        """.trimIndent().encodeToByteArray(), 4096, 320, 320,
+        """.trimIndent().encodeToByteArray(),
+        SvgParseOptions { maxBytes = 4096 },
+        SvgRenderOptions { maxLayoutSide = 320; maxRasterSide = 320 },
     )).bitmap.asAndroidBitmap()
 }

@@ -25,7 +25,10 @@ class SvgRequiredFontsTest {
                     <rect x="8" width="8" height="8" fill="lime"/>
                 </switch>
             </svg>
-        """.encodeToByteArray(), maxBytes = 4096, maxSide = 32, rasterSide = 16)).bitmap.toPixelMap()
+        """.encodeToByteArray(),
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 16 },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Green, pixels[4, 4])
         assertEquals(Color.Green, pixels[12, 4])
     }

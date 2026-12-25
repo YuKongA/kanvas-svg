@@ -20,27 +20,36 @@ import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-internal fun renderSvgRaster(
-    bytes: ByteArray,
-    maxBytes: Int,
-    maxSide: Int,
-    rasterSide: Int,
-    input: SvgInput,
-    fragment: String? = null,
-    maxRasterScale: Float = 2f,
-    documentViewport: SvgViewport? = null,
-    imageResolver: SvgImageResolver? = null,
-    darkMode: Boolean = false,
-): SvgImageRaster? {
-    if (maxSide <= 0 || rasterSide <= 0 || fragment != null && fragment.length > 65_536) return null
-    val document = parseSvgInput(bytes, maxBytes, input) ?: return null
-    return renderSvgRaster(
-        document, maxBytes, maxSide, rasterSide, input, fragment, maxRasterScale, documentViewport,
-        imageResolver, darkMode,
-    )
+internal class SvgDocumentMetrics(
+    val intrinsicWidth: Float,
+    val intrinsicHeight: Float,
+    val viewBox: SvgRect?,
+)
+
+private fun imageDimension(style: SvgStyle, name: String, relative: Float, viewport: SvgViewport? = null): Float? =
+    svgGeometrySize(style[name], relative, Float.NaN, fontSize(style), viewport).takeUnless(Float::isNaN)
+
+internal fun measureSvgDocument(document: SvgDocument, input: SvgInput): SvgDocumentMetrics {
+    val node = document.root
+    val parsedBox = node["viewBox"]?.let { svgViewBox(it, strictSyntax = input == SvgInput.Readme) }
+    val style = try {
+        SvgStyles(node).resolve(node)
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+    val width = if (style != null) imageDimension(style, "width", Float.NaN)
+        else svgGeometrySize(node["width"], Float.NaN, Float.NaN, 16f, null).takeUnless(Float::isNaN)
+    val height = if (style != null) imageDimension(style, "height", Float.NaN)
+        else svgGeometrySize(node["height"], Float.NaN, Float.NaN, 16f, null).takeUnless(Float::isNaN)
+    val box = parsedBox?.takeUnless(RectF::isEmpty)
+    val ratio = box?.let { it.width() / it.height() }
+    val intrinsicWidth = width ?: height?.let { if (ratio != null) it * ratio else null } ?: box?.width() ?: 300f
+    val intrinsicHeight = height ?: width?.let { if (ratio != null) it / ratio else null } ?: box?.height() ?: 150f
+    val viewBox = parsedBox?.let { SvgRect(it.left, it.top, it.width(), it.height()) }
+    return SvgDocumentMetrics(intrinsicWidth, intrinsicHeight, viewBox)
 }
 
-internal fun renderSvgRaster(
+internal fun renderSvgRasterResult(
     document: SvgDocument,
     maxBytes: Int,
     maxSide: Int,
@@ -55,8 +64,12 @@ internal fun renderSvgRaster(
     styleSheetLoader: ((String) -> String?)? = null,
     additionalCss: String? = null,
     defaultFontFamily: String? = null,
-): SvgImageRaster? = try {
-    require(maxSide > 0 && rasterSide > 0 && (fragment == null || fragment.length <= 65_536))
+): SvgResult<SvgImageRaster> = try {
+    if (maxSide <= 0 || rasterSide <= 0 || !maxRasterScale.isFinite() || maxRasterScale <= 0f ||
+        fragment != null && fragment.length > 65_536
+    ) {
+        throw SvgLimitException(SvgFailureReason.InvalidOptions, "Invalid SVG render options")
+    }
     val static = input == SvgInput.Static
     val view = fragment?.takeUnless { it.isEmpty() || it == "#" }?.let(document::resolveView)
     val styleSheets = if (static && (styleSheetLoader != null || additionalCss != null)) {
@@ -68,7 +81,13 @@ internal fun renderSvgRaster(
     try {
         val viewport = documentViewport?.let(renderer::documentRootViewport) ?: renderer.intrinsicViewport()
         val (width, height) = documentViewport ?: viewport
-        require(width in 1f..maxSide.toFloat() && height in 1f..maxSide.toFloat())
+        if (width > maxSide.toFloat() || height > maxSide.toFloat()) {
+            throw SvgLimitException(
+                SvgFailureReason.RenderLimitExceeded,
+                "SVG layout size ${width}x$height exceeds maxLayoutSide $maxSide",
+            )
+        }
+        require(width >= 1f && height >= 1f) { "SVG layout size is empty: ${width}x$height" }
         val scale = minOf(maxRasterScale, rasterSide / maxOf(width, height))
         val bitmap = Bitmap.createBitmap(
             (width * scale).roundToInt().coerceAtLeast(1), (height * scale).roundToInt().coerceAtLeast(1),
@@ -79,15 +98,23 @@ internal fun renderSvgRaster(
             val canvas = Canvas(bitmap)
             canvas.scale(bitmap.width / width, bitmap.height / height)
             renderer.drawRoot(canvas, viewport, bitmap)
-            SvgImageRaster(bitmap.asImageBitmap(), width.roundToInt(), height.roundToInt()).also { rendered = true }
+            SvgResult.Success(SvgImageRaster(bitmap.asImageBitmap(), width.roundToInt(), height.roundToInt())).also {
+                rendered = true
+            }
         } finally {
             if (!rendered) bitmap.recycle()
         }
     } finally {
         renderer.close()
     }
-} catch (_: IllegalArgumentException) {
-    null
+} catch (error: SvgLimitException) {
+    SvgResult.Failure(error.reason, error.message)
+} catch (error: IllegalArgumentException) {
+    val message = error.message
+    val reason = if (message != null && (message.contains("exceed", ignoreCase = true) || message.contains("budget", ignoreCase = true))) {
+        SvgFailureReason.RenderLimitExceeded
+    } else SvgFailureReason.RenderError
+    SvgResult.Failure(reason, message)
 }
 
 private class SvgDrawing(
@@ -464,11 +491,11 @@ private class SvgRenderer(
                 budget.remainingSvgXmlBytes -= bytes
             }
             val expandedLimit = minOf(maxBytes.toLong(), xml.size.toLong() + budget.remainingSvgXmlBytes).toInt()
-            parseSvg(xml, SvgInput.Static, expandedLimit) { expandedBytes ->
+            parseSvg(xml, SvgInput.Static, expandedLimit, chargeExpandedBytes = { expandedBytes ->
                 val extra = (expandedBytes - xml.size).coerceAtLeast(0)
                 require(extra <= budget.remainingSvgXmlBytes) { "SVG resource XML exceeds limits" }
                 budget.remainingSvgXmlBytes -= extra
-            }
+            })
         } catch (_: IllegalArgumentException) {
             null
         }
@@ -2193,9 +2220,6 @@ private class SvgRenderer(
         require(size.width.isFinite() && size.height.isFinite()) { "Invalid SVG image size" }
         return RectF(left, top, left + size.width, top + size.height).takeUnless(RectF::isEmpty)
     }
-
-    private fun imageDimension(style: SvgStyle, name: String, relative: Float, viewport: SvgViewport? = null): Float? =
-        svgGeometrySize(style[name], relative, Float.NaN, fontSize(style), viewport).takeUnless(Float::isNaN)
 
     private fun filterImage(node: SvgNode, rect: Rect, source: Surface, viewport: SvgViewport): Bitmap? {
         val href = node["href"] ?: return null

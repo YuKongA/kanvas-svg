@@ -23,7 +23,11 @@ class SvgAndroidAssetCompatibilityDeviceTest {
                 </foreignObject>
             </svg>
         """.trimIndent().encodeToByteArray()
-        val bitmap = checkNotNull(renderSvgImage(svg, 4096, 32, 32)).bitmap.asAndroidBitmap()
+        val bitmap = checkNotNull(renderSvgImage(
+            svg,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 32 },
+        )).bitmap.asAndroidBitmap()
         try {
             assertEquals(0x80ff0000.toInt(), bitmap.getPixel(16, 4))
             assertEquals(0x80ff0000.toInt(), bitmap.getPixel(6, 7))
@@ -47,7 +51,11 @@ class SvgAndroidAssetCompatibilityDeviceTest {
                 </foreignObject>
             </svg>
         """.trimIndent().encodeToByteArray()
-        val bitmap = checkNotNull(renderSvgImage(svg, 4096, 24, 24)).bitmap.asAndroidBitmap()
+        val bitmap = checkNotNull(renderSvgImage(
+            svg,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 24; maxRasterSide = 24 },
+        )).bitmap.asAndroidBitmap()
         try {
             assertEquals(Color.RED, bitmap.getPixel(4, 12))
             assertEquals(Color.GREEN, bitmap.getPixel(16, 4))
@@ -74,7 +82,11 @@ class SvgAndroidAssetCompatibilityDeviceTest {
                 <image href="data:image/jpeg;base64,$jpeg" x="8" width="8" height="8" color-profile="Proof"/>
             </svg>
         """.trimIndent().encodeToByteArray()
-        val bitmap = checkNotNull(renderSvgImage(svg, 4096, 32, 16)).bitmap.asAndroidBitmap()
+        val bitmap = checkNotNull(renderSvgImage(
+            svg,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 16 },
+        )).bitmap.asAndroidBitmap()
         try {
             assertTrue(Color.green(bitmap.getPixel(4, 4)) >= 250)
             val converted = bitmap.getPixel(12, 4)
@@ -100,7 +112,11 @@ class SvgAndroidAssetCompatibilityDeviceTest {
                 </foreignObject>
             </svg>
         """.trimIndent().encodeToByteArray()
-        val bitmap = checkNotNull(renderSvgImage(svg, 4096, 32, 32)).bitmap.asAndroidBitmap()
+        val bitmap = checkNotNull(renderSvgImage(
+            svg,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 32 },
+        )).bitmap.asAndroidBitmap()
         try {
             assertEquals(Color.GREEN, bitmap.getPixel(4, 4))
             assertEquals(Color.GREEN, bitmap.getPixel(4, 16))
@@ -124,7 +140,11 @@ class SvgAndroidAssetCompatibilityDeviceTest {
                 <rect width="8" height="8" style="&paint;"/>
             </svg>
         """.trimIndent().encodeToByteArray()
-        val bitmap = checkNotNull(renderSvgImage(svg, 4096, 16, 8)).bitmap.asAndroidBitmap()
+        val bitmap = checkNotNull(renderSvgImage(
+            svg,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 16; maxRasterSide = 8 },
+        )).bitmap.asAndroidBitmap()
         try {
             assertEquals(Color.GREEN, bitmap.getPixel(4, 4))
         } finally {
@@ -141,7 +161,11 @@ class SvgAndroidAssetCompatibilityDeviceTest {
             ]>
             <svg width="8" height="8">&box;</svg>
         """.trimIndent().encodeToByteArray()
-        val bitmap = checkNotNull(renderSvgImage(svg, 4096, 16, 8)).bitmap.asAndroidBitmap()
+        val bitmap = checkNotNull(renderSvgImage(
+            svg,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 16; maxRasterSide = 8 },
+        )).bitmap.asAndroidBitmap()
         try {
             assertEquals(Color.GREEN, bitmap.getPixel(4, 4))
         } finally {
@@ -171,14 +195,17 @@ class SvgAndroidAssetCompatibilityDeviceTest {
             "H4sIAAAAAAAC/3WPuw7CMAxFfyUyM3ULEkKoSTfYAbFXrZtEhFISQ+jfE14brNa5516X1f3kpoFHR8EQseBxIAlMd8YmBBDGUyfBka6bMXteKlWGmxYp1gcJhnlYIcYYszjPzl7jLM9zTASIaFs2EopFspDVhiUsIaWj5caoUgtPl6v11K6p5qunn7r9FneHTVFg94YmG1+3lnpOJk8NC9tKsP3xTx2qEvWH/AmIzjonIa14sd9xzw/UA5jC024dAQAA",
             Base64.DEFAULT,
         )
-        val options = SvgRenderOptions(
-            styleSheetLoader = { if (it == "legacy.css") "#ink { fill: blue }" else null },
-            additionalCss = "#ink { fill: lime }",
-        )
-        val document = checkNotNull(parseSvgDocument(bytes, 4096))
-        val base = checkNotNull(document.render(32, 16,
-            SvgRenderOptions(styleSheetLoader = options.styleSheetLoader))).bitmap.asAndroidBitmap()
-        val override = checkNotNull(document.render(32, 16, options)).bitmap.asAndroidBitmap()
+        val baseOptions = SvgRenderOptions {
+            maxLayoutSide = 32
+            maxRasterSide = 16
+            styleSheetLoader = SvgStyleSheetLoader { if (it == "legacy.css") "#ink { fill: blue }" else null }
+        }
+        val overrideOptions = baseOptions.newBuilder().apply {
+            additionalCss = "#ink { fill: lime }"
+        }.build()
+        val document = checkNotNull(parseSvgDocument(bytes, SvgParseOptions { maxBytes = 4096 }))
+        val base = checkNotNull(document.render(baseOptions)).bitmap.asAndroidBitmap()
+        val override = checkNotNull(document.render(overrideOptions)).bitmap.asAndroidBitmap()
         try {
             assertEquals(Color.BLUE, base.getPixel(8, 4))
             assertEquals(Color.GREEN, override.getPixel(8, 4))
@@ -193,11 +220,12 @@ class SvgAndroidAssetCompatibilityDeviceTest {
         fun text(family: String) = """<svg width="60" height="24"><g $family>
             <text x="3" y="18" font-size="18">Wig</text>
         </g></svg>""".encodeToByteArray()
-        val serif = SvgRenderOptions(defaultFontFamily = "serif")
-        val mono = SvgRenderOptions(defaultFontFamily = "monospace")
-        val inherited = checkNotNull(renderSvgImage(text(""), 4096, 100, 60, serif)).bitmap.asAndroidBitmap()
-        val explicit = checkNotNull(renderSvgImage(text("font-family='serif'"), 4096, 100, 60, mono)).bitmap.asAndroidBitmap()
-        val alternate = checkNotNull(renderSvgImage(text(""), 4096, 100, 60, mono)).bitmap.asAndroidBitmap()
+        val parseOptions = SvgParseOptions { maxBytes = 4096 }
+        val serif = SvgRenderOptions { maxLayoutSide = 100; maxRasterSide = 60; defaultFontFamily = "serif" }
+        val mono = SvgRenderOptions { maxLayoutSide = 100; maxRasterSide = 60; defaultFontFamily = "monospace" }
+        val inherited = checkNotNull(renderSvgImage(text(""), parseOptions, serif)).bitmap.asAndroidBitmap()
+        val explicit = checkNotNull(renderSvgImage(text("font-family='serif'"), parseOptions, mono)).bitmap.asAndroidBitmap()
+        val alternate = checkNotNull(renderSvgImage(text(""), parseOptions, mono)).bitmap.asAndroidBitmap()
         try {
             assertTrue(inherited.sameAs(explicit))
             assertFalse(inherited.sameAs(alternate))

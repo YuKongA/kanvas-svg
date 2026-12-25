@@ -21,14 +21,22 @@ class SvgAvifRasterTest {
             </svg>
         """.trimIndent().encodeToByteArray()
         val avifBytes = Base64.decode(avif)
-        val pixels = assertNotNull(renderSvgImage(bytes, 4096, 64, 64) { href ->
-            when (href) {
-                "tile.avif" -> SvgImageResource("image/avif", avifBytes)
-                "mislabeled.png" -> SvgImageResource("image/png", avifBytes)
-                "broken.avif" -> SvgImageResource("image/avif", avifBytes.copyOf(40))
-                else -> null
-            }
-        }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            bytes,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions {
+                maxLayoutSide = 64
+                maxRasterSide = 64
+                imageResolver = SvgImageResolver { href ->
+                    when (href) {
+                        "tile.avif" -> SvgImageResource("image/avif", avifBytes)
+                        "mislabeled.png" -> SvgImageResource("image/png", avifBytes)
+                        "broken.avif" -> SvgImageResource("image/avif", avifBytes.copyOf(40))
+                        else -> null
+                    }
+                }
+            },
+        )).bitmap.toPixelMap()
         for (x in listOf(3, 19)) {
             assertEquals(Color.Red, pixels[x, 7])
             assertEquals(Color.Blue, pixels[x + 9, 7])

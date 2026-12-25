@@ -15,7 +15,9 @@ class SvgPathSpacingTest {
                 <text font-family="monospace" font-size="18">
                     <textPath href="#baseline" spacing="$spacing">MMMM</textPath>
                 </text>
-            </svg>""".encodeToByteArray(), 4096, 64, 64,
+            </svg>""".encodeToByteArray(),
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 64; maxRasterSide = 64 },
         )).bitmap.toPixelMap()
 
         val straight = "M2 30 H62"

@@ -22,8 +22,13 @@ class SvgOpenTypeFontDeviceTest {
             </svg>
         """.trimIndent().encodeToByteArray()
         val bitmap = requireNotNull(renderSvgImage(
-            svg, maxBytes = 16_384, maxSide = 128, rasterSide = 128,
-            options = SvgRenderOptions(fontResolver = SvgFontResolver { _, _, _ -> fixture }),
+            svg,
+            SvgParseOptions { maxBytes = 16_384 },
+            SvgRenderOptions {
+                maxLayoutSide = 128
+                maxRasterSide = 128
+                fontResolver = SvgFontResolver { _, _, _ -> fixture }
+            },
         )).bitmap.asAndroidBitmap()
         try {
             assertEquals(Color.BLACK, bitmap.getPixel(5, 16))

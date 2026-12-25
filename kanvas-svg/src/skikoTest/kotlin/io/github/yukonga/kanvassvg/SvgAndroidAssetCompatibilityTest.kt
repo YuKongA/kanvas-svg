@@ -20,11 +20,16 @@ class SvgAndroidAssetCompatibilityTest {
         val bytes = svg("""
             <switch>
                 <rect width="8" height="8" fill="blue" requiredFeatures="${feature}Gradient ${feature}Animation"/>
-                <rect width="8" height="8" fill="lime" requiredFeatures="${feature}Gradient ${feature}Pattern ${feature}Marker ${feature}Mask"/>
+                <rect width="8" height="8" fill="lime" requiredFeatures="${feature}Gradient ${feature}Pattern ${feature}Marker ${feature}Mask ${feature}Filter ${feature}Text ${feature}Font ${feature}Extensibility ${feature}XlinkAttribute"/>
                 <rect width="8" height="8" fill="red"/>
             </switch>
         """)
-        assertEquals(Color.Green, assertNotNull(renderSvgImage(bytes, 4096, 16, 8)).bitmap.toPixelMap()[4, 4])
+        val rendered = assertNotNull(renderSvgImage(
+            bytes,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 16; maxRasterSide = 8 },
+        ))
+        assertEquals(Color.Green, rendered.bitmap.toPixelMap()[4, 4])
     }
 
     @Test
@@ -37,26 +42,40 @@ class SvgAndroidAssetCompatibilityTest {
                 <rect width="8" height="8" fill="red"/>
             </switch>
         """)
-        assertEquals(Color.Green, assertNotNull(renderSvgImage(bytes, 4096, 16, 8)).bitmap.toPixelMap()[4, 4])
+        val rendered = assertNotNull(renderSvgImage(
+            bytes,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 16; maxRasterSide = 8 },
+        ))
+        assertEquals(Color.Green, rendered.bitmap.toPixelMap()[4, 4])
     }
 
     @Test
     fun svgzMembersDecodeAtRootAndThroughImageResolver() = svgRasterTest {
-        assertEquals(Color.Green, assertNotNull(renderSvgImage(svgz, 434, 16, 8)).bitmap.toPixelMap()[4, 4])
+        val parse = SvgParseOptions { maxBytes = 434 }
+        val render = SvgRenderOptions { maxLayoutSide = 16; maxRasterSide = 8 }
+        assertEquals(Color.Green, assertNotNull(renderSvgImage(svgz, parse, render)).bitmap.toPixelMap()[4, 4])
         val image = svg("""<image href="icon.svgz" width="8" height="8"/>""")
-        val rendered = renderSvgImage(image, 434, 16, 8, imageResolver = { href ->
-            if (href == "icon.svgz") SvgImageResource(SVG_MIME_TYPE, svgz) else null
-        })
+        val rendered = renderSvgImage(image, parse, render.newBuilder().apply {
+            imageResolver = SvgImageResolver { href ->
+                if (href == "icon.svgz") SvgImageResource(SVG_MIME_TYPE, svgz) else null
+            }
+        }.build())
         assertEquals(Color.Green, assertNotNull(rendered).bitmap.toPixelMap()[4, 4])
     }
 
     @Test
     fun svgzRejectsDamagedMembersAndExpansionBeyondByteLimit() = svgRasterTest {
+        val parse = SvgParseOptions { maxBytes = 434 }
+        val render = SvgRenderOptions { maxLayoutSide = 16; maxRasterSide = 8 }
         val badCrc = svgz.copyOf().apply { this[size - 8] = (this[size - 8].toInt() xor 1).toByte() }
-        assertNull(renderSvgImage(badCrc, 434, 16, 8))
-        assertNull(renderSvgImage(svgz.copyOf(svgz.size - 1), 434, 16, 8))
-        assertNull(renderSvgImage(svgz, 433, 16, 8))
-        assertNull(renderSvgImage(svgz, 434, 16, 8, SvgInput.Readme))
+        assertNull(renderSvgImage(badCrc, parse, render))
+        assertNull(renderSvgImage(svgz.copyOf(svgz.size - 1), parse, render))
+        assertEquals(
+            SvgFailureReason.InputLimitExceeded,
+            (renderSvgImageResult(svgz, SvgParseOptions { maxBytes = 433 }, render) as SvgResult.Failure).reason,
+        )
+        assertNull(renderSvgImage(svgz, SvgParseOptions { input = SvgInput.Readme; maxBytes = 434 }, render))
     }
 
     private fun svg(body: String): ByteArray =

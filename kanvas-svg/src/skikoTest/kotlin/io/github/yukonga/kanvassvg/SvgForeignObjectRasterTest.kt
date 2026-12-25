@@ -12,7 +12,8 @@ import kotlin.test.assertTrue
 class SvgForeignObjectRasterTest {
     private fun pixels(body: String, viewBox: String = "0 0 64 40"): PixelMap = assertNotNull(renderSvgImage(
         """<svg xmlns="http://www.w3.org/2000/svg" width="64" height="40" viewBox="$viewBox">$body</svg>""".encodeToByteArray(),
-        maxBytes = 16_384, maxSide = 64, rasterSide = 64,
+        SvgParseOptions { maxBytes = 16_384 },
+        SvgRenderOptions { maxLayoutSide = 64; maxRasterSide = 64 },
     )).bitmap.toPixelMap()
 
     @Test

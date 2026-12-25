@@ -23,7 +23,11 @@ class SvgDocumentFontRasterTest {
                 <text x="12" y="17" font-family="SizeFace" font-size="16" fill="blue">X</text>
             </svg>
         """.trimIndent().encodeToByteArray()
-        val pixels = assertNotNull(renderSvgImage(bytes, 4096, 32, 32)).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            bytes,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 32 },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Red, pixels[4, 10])
         assertEquals(Color.Transparent, pixels[16, 10])
         assertEquals(Color.Blue, pixels[16, 15])
@@ -53,7 +57,11 @@ class SvgDocumentFontRasterTest {
                 <text x="4" y="22" font-size="10" font-family="Fixture" kerning="0">AV</text>
             </svg>
         """.trimIndent().encodeToByteArray()
-        val pixels = assertNotNull(renderSvgImage(source, 4096, 64, 64)).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            source,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 64; maxRasterSide = 64 },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Red, pixels[5, 10])
         assertEquals(Color.Red, pixels[13, 10])
         assertEquals(Color.Transparent, pixels[16, 10])
@@ -86,7 +94,11 @@ class SvgDocumentFontRasterTest {
                 <text x="3" y="24" font-size="10" font-family="Fixture, Backup" fill="blue">A&#x1F600;</text>
             </svg>
         """.trimIndent().encodeToByteArray()
-        val pixels = assertNotNull(renderSvgImage(source, 4096, 28, 28)).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            source,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 28; maxRasterSide = 28 },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Red, pixels[4, 10])
         assertEquals(Color.Transparent, pixels[4, 6])
         assertEquals(Color.Red, pixels[12, 8])
@@ -117,7 +129,11 @@ class SvgDocumentFontRasterTest {
                 <text x="40" y="15" font-size="10" font-family="Fixture"><altGlyph glyphRef="alternate" format="svg">X</altGlyph></text>
             </svg>
         """.trimIndent().encodeToByteArray()
-        val pixels = assertNotNull(renderSvgImage(source, 4096, 64, 64)).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            source,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 64; maxRasterSide = 64 },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Green, pixels[5, 13])
         assertEquals(Color.Transparent, pixels[5, 17])
         assertEquals(Color.Red, pixels[15, 12])
@@ -145,7 +161,11 @@ class SvgDocumentFontRasterTest {
                 <text x="20" y="4" writing-mode="tb" glyph-orientation-vertical="0" font-family="Fixture" font-size="10">AB</text>
             </svg>
         """.trimIndent().encodeToByteArray()
-        val pixels = assertNotNull(renderSvgImage(source, 4096, 40, 40)).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            source,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 40; maxRasterSide = 40 },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Black, pixels[18, 9])
         assertEquals(Color.Transparent, pixels[22, 9])
         assertEquals(Color.Black, pixels[19, 18])
@@ -175,7 +195,11 @@ class SvgDocumentFontRasterTest {
                 </g>
             </svg>
         """.trimIndent().encodeToByteArray()
-        val pixels = assertNotNull(renderSvgImage(source, 4096, 48, 48)).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            source,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 48; maxRasterSide = 48 },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Red, pixels[13, 13])
         assertEquals(Color.Transparent, pixels[13, 10])
         assertEquals(Color.Red, pixels[21, 10])
@@ -199,7 +223,11 @@ class SvgDocumentFontRasterTest {
                 <text x="20" y="12" direction="rtl" font-family="Fixture" font-size="10">ءء</text>
             </svg>
         """.trimIndent().encodeToByteArray()
-        val pixels = assertNotNull(renderSvgImage(source, 4096, 24, 24)).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            source,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 24; maxRasterSide = 24 },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Black, pixels[9, 10])
         assertEquals(Color.Black, pixels[15, 10])
         assertEquals(Color.Transparent, pixels[9, 6])
@@ -232,10 +260,18 @@ class SvgDocumentFontRasterTest {
             </svg>
         """.trimIndent().encodeToByteArray()
         val calls = mutableListOf<String>()
-        val pixels = assertNotNull(renderSvgImage(source, 4096, 40, 40) {
-            calls.add(it)
-            if (it == "font.svg") SvgImageResource(SVG_MIME_TYPE, externalFont) else null
-        }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            source,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions {
+                maxLayoutSide = 40
+                maxRasterSide = 40
+                imageResolver = SvgImageResolver {
+                    calls.add(it)
+                    if (it == "font.svg") SvgImageResource(SVG_MIME_TYPE, externalFont) else null
+                }
+            },
+        )).bitmap.toPixelMap()
         assertEquals(listOf("font.svg"), calls)
         assertEquals(Color.Red, pixels[6, 12])
         assertEquals(Color.Blue, pixels[26, 12])

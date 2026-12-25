@@ -69,6 +69,7 @@ class SvgRenderingHintsTest {
 
     private fun render(body: String) = assertNotNull(renderSvgImage(
         "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>$body</svg>".encodeToByteArray(),
-        maxBytes = 4096, maxSide = 32, rasterSide = 16,
+        SvgParseOptions { maxBytes = 4096 },
+        SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 16 },
     )).bitmap.toPixelMap()
 }

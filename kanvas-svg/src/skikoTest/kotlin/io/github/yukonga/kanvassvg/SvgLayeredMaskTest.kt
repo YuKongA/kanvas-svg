@@ -288,9 +288,17 @@ class SvgLayeredMaskTest {
         val bytes = svg("""
             <rect width="24" height="12" fill="lime" style="mask: url(tile.svg#left) intersect, url(tile.svg)"/>
         """)
-        val pixels = assertNotNull(renderSvgImage(bytes, 4096, 32, 24) { href ->
-            if (href == "tile.svg") external else null
-        }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            bytes,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions {
+                maxLayoutSide = 32
+                maxRasterSide = 24
+                imageResolver = SvgImageResolver { href ->
+                    if (href == "tile.svg") external else null
+                }
+            },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Green, pixels[4, 3])
         assertEquals(Color.Transparent, pixels[16, 3])
         assertEquals(Color.Transparent, pixels[4, 9])
@@ -320,5 +328,9 @@ class SvgLayeredMaskTest {
     }
 
     private fun svg(body: String) = "<svg width='24' height='12' xmlns='http://www.w3.org/2000/svg'>$body</svg>".encodeToByteArray()
-    private fun render(body: String): PixelMap = assertNotNull(renderSvgImage(svg(body), 4096, 32, 24)).bitmap.toPixelMap()
+    private fun render(body: String): PixelMap = assertNotNull(renderSvgImage(
+        svg(body),
+        SvgParseOptions { maxBytes = 4096 },
+        SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 24 },
+    )).bitmap.toPixelMap()
 }

@@ -2,7 +2,7 @@
 
 ## 项目边界
 
-Kanvas SVG 是 Kotlin Multiplatform 静态光栅化库。入口：`parseSvgDocument`、`ParsedSvgDocument.render`、`renderSvgImage`。输出包含 CSS 像素布局尺寸和独立限幅的 Compose `ImageBitmap`。Android 使用独立图形后端；Desktop、Apple、JS、Wasm 共享 Skiko。目标与源集见 [`kanvas-svg/build.gradle.kts`](kanvas-svg/build.gradle.kts)。
+Kanvas SVG 是 Kotlin Multiplatform 静态光栅化库。入口：`parseSvgDocument` / `parseSvgDocumentResult`、`ParsedSvgDocument.render` / `renderResult`、`renderSvgImage` / `renderSvgImageResult`（配置使用 `SvgParseOptions`、`SvgRenderOptions` Builder/DSL）。输出包含 CSS 像素布局尺寸和独立限幅的 Compose `ImageBitmap`。Android 使用独立图形后端；Desktop、Apple、JS、Wasm 共享 Skiko。目标与源集见 [`kanvas-svg/build.gradle.kts`](kanvas-svg/build.gradle.kts)。
 
 - `SvgInput.Static` 接受 SVG/SVGZ，覆盖部分 CSS、文本、图像、引用和效果。`foreignObject` 限于部分 XHTML 布局。浏览器 DOM、脚本、交互和动画超出项目范围。接受无命名空间 SVG 属于项目兼容行为；独立 SVG 文件须遵循[命名空间要求](https://www.w3.org/TR/SVG2/conform.html#ConformingSVGStandAloneFiles)。
 - `SvgInput.Readme` 是项目为 README 和 registry 资产定义的受限模式。分别维护两种模式的允许范围与错误处理。

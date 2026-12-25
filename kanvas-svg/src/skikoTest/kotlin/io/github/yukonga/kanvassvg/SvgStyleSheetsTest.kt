@@ -48,14 +48,16 @@ class SvgStyleSheetsTest {
             "supplement.css" to "#supplied { fill: yellow; }",
         )
         val calls = mutableListOf<String>()
-        val options = SvgRenderOptions(
-            styleSheetLoader = { href ->
+        val options = SvgRenderOptions {
+            maxLayoutSide = 64
+            maxRasterSide = 24
+            styleSheetLoader = SvgStyleSheetLoader { href ->
                 calls.add(href)
                 sheets[href]
-            },
-            additionalCss = "@import 'supplement.css'; svg { width: 24px; }",
-        )
-        val raster = assertNotNull(renderSvgImage(svg, 4096, 64, 24, options))
+            }
+            additionalCss = "@import 'supplement.css'; svg { width: 24px; }"
+        }
+        val raster = assertNotNull(renderSvgImage(svg, SvgParseOptions { maxBytes = 4096 }, options))
         assertEquals(24, raster.width)
         val pixels = raster.bitmap.toPixelMap()
         assertEquals(Color.Blue, pixels[2, 4])
@@ -86,11 +88,15 @@ class SvgStyleSheetsTest {
             </svg>
         """.trimIndent().encodeToByteArray()
         val requests = mutableListOf<String>()
-        val options = SvgRenderOptions(styleSheetLoader = { path ->
-            requests.add(path)
-            "#first, #second { fill: blue; }"
-        })
-        val image = assertNotNull(renderSvgImage(svg, 4096, 24, 24, options)).bitmap.toPixelMap()
+        val options = SvgRenderOptions {
+            maxLayoutSide = 24
+            maxRasterSide = 24
+            styleSheetLoader = SvgStyleSheetLoader { path ->
+                requests.add(path)
+                "#first, #second { fill: blue; }"
+            }
+        }
+        val image = assertNotNull(renderSvgImage(svg, SvgParseOptions { maxBytes = 4096 }, options)).bitmap.toPixelMap()
         assertEquals(listOf("styles/theme.css"), requests)
         assertEquals(Color.Blue, image[6, 4])
         assertEquals(Color.Green, image[18, 4])
@@ -111,16 +117,18 @@ class SvgStyleSheetsTest {
             <image href='tile.svg' x='16' width='8' height='8'/>
         </svg>""".encodeToByteArray()
         val calls = mutableListOf<String>()
-        val loader: (String) -> String? = { href ->
+        val loader = SvgStyleSheetLoader { href ->
             calls.add(href)
             "rect { fill: blue; }"
         }
-        val options = SvgRenderOptions(
-            imageResolver = SvgImageResolver { if (it == "tile.svg") tile else null },
-            styleSheetLoader = loader,
-            additionalCss = "@import 'root.css'; rect { fill: lime; }",
-        )
-        val pixels = assertNotNull(renderSvgImage(svg, 4096, 64, 24, options)).bitmap.toPixelMap()
+        val options = SvgRenderOptions {
+            maxLayoutSide = 64
+            maxRasterSide = 24
+            imageResolver = SvgImageResolver { if (it == "tile.svg") tile else null }
+            styleSheetLoader = loader
+            additionalCss = "@import 'root.css'; rect { fill: lime; }"
+        }
+        val pixels = assertNotNull(renderSvgImage(svg, SvgParseOptions { maxBytes = 4096 }, options)).bitmap.toPixelMap()
         assertEquals(Color.Green, pixels[4, 4])
         assertEquals(Color.Red, pixels[12, 4])
         assertEquals(Color.Red, pixels[20, 4])
@@ -128,30 +136,36 @@ class SvgStyleSheetsTest {
 
         calls.clear()
         val readme = "<svg width='8' height='8'><rect width='8' height='8' fill='red'/></svg>"
-        val parsed = assertNotNull(parseSvgDocument(readme.encodeToByteArray(), 4096, SvgInput.Readme))
-        val readmePixels = assertNotNull(parsed.render(64, 8, SvgRenderOptions(
-            styleSheetLoader = loader, additionalCss = "@import 'readme.css'; rect { fill: lime; }",
-        ))).bitmap.toPixelMap()
+        val readmeParseOptions = SvgParseOptions { input = SvgInput.Readme; maxBytes = 4096 }
+        val parsed = assertNotNull(parseSvgDocument(readme.encodeToByteArray(), readmeParseOptions))
+        val readmePixels = assertNotNull(parsed.render(SvgRenderOptions {
+            maxLayoutSide = 64
+            maxRasterSide = 8
+            styleSheetLoader = loader
+            additionalCss = "@import 'readme.css'; rect { fill: lime; }"
+        })).bitmap.toPixelMap()
         assertEquals(Color.Red, readmePixels[4, 4])
-        assertNull(parseSvgDocument("<?xml-stylesheet href='readme.css'?>$readme".encodeToByteArray(), 4096, SvgInput.Readme))
+        assertNull(parseSvgDocument("<?xml-stylesheet href='readme.css'?>$readme".encodeToByteArray(), readmeParseOptions))
         assertTrue(calls.isEmpty())
     }
 
     @Test
     fun stylesheetByteBudgetIncludesUtf8AndAdditionalCss() = svgRasterTest {
         val svg = """<svg width='8' height='8'><style>@import 'large.css'; @import 'fits.css'; @import 'late.css';</style><rect width='8' height='8'/></svg>""".encodeToByteArray()
-        val options = SvgRenderOptions(
-            styleSheetLoader = { href ->
+        val options = SvgRenderOptions {
+            maxLayoutSide = 64
+            maxRasterSide = 8
+            styleSheetLoader = SvgStyleSheetLoader { href ->
                 when (href) {
                     "large.css" -> "/*${"é".repeat(90)}*/ rect { fill: red !important; }"
                     "fits.css" -> "/*${" ".repeat(122)}*/ rect { fill: blue; }"
                     "late.css" -> "/*${" ".repeat(22)}*/ rect { fill: red !important; }"
                     else -> null
                 }
-            },
-            additionalCss = "svg { color: currentColor; }",
-        )
-        val pixels = assertNotNull(renderSvgImage(svg, 192, 64, 8, options)).bitmap.toPixelMap()
+            }
+            additionalCss = "svg { color: currentColor; }"
+        }
+        val pixels = assertNotNull(renderSvgImage(svg, SvgParseOptions { maxBytes = 192 }, options)).bitmap.toPixelMap()
         assertEquals(Color.Blue, pixels[4, 4])
     }
 
@@ -166,43 +180,63 @@ class SvgStyleSheetsTest {
             </style>
             <rect width='8' height='8'/>
         </svg>""".encodeToByteArray()
-        val options = SvgRenderOptions(styleSheetLoader = { href ->
-            when (href) {
-                "large.css" -> "/*${" ".repeat(700)}*/ rect { fill: red; }"
-                "choice.css" -> "rect { fill: blue; }"
-                else -> null
+        val options = SvgRenderOptions {
+            maxLayoutSide = 64
+            maxRasterSide = 8
+            styleSheetLoader = SvgStyleSheetLoader { href ->
+                when (href) {
+                    "large.css" -> "/*${" ".repeat(700)}*/ rect { fill: red; }"
+                    "choice.css" -> "rect { fill: blue; }"
+                    else -> null
+                }
             }
-        })
-        val pixels = assertNotNull(renderSvgImage(svg, 1000, 64, 8, options)).bitmap.toPixelMap()
+        }
+        val pixels = assertNotNull(renderSvgImage(svg, SvgParseOptions { maxBytes = 1000 }, options)).bitmap.toPixelMap()
         assertEquals(Color.Blue, pixels[4, 4])
     }
 
     @Test
     fun anOverdeepImportDoesNotPreventASiblingFromApplying() = svgRasterTest {
         val svg = """<svg width='8' height='8'><style>@import 'chain/0.css'; @import 'sibling.css';</style><rect width='8' height='8'/></svg>""".encodeToByteArray()
-        val options = SvgRenderOptions(styleSheetLoader = { href ->
-            if (href == "sibling.css") {
-                "rect { fill: blue; }"
-            } else {
-                val step = href.removePrefix("chain/").removeSuffix(".css").toInt()
-                if (step == 40) "rect { fill: red !important; }" else "@import '${step + 1}.css';"
+        val options = SvgRenderOptions {
+            maxLayoutSide = 64
+            maxRasterSide = 8
+            styleSheetLoader = SvgStyleSheetLoader { href ->
+                if (href == "sibling.css") {
+                    "rect { fill: blue; }"
+                } else {
+                    val step = href.removePrefix("chain/").removeSuffix(".css").toInt()
+                    if (step == 40) "rect { fill: red !important; }" else "@import '${step + 1}.css';"
+                }
             }
-        })
-        val pixels = assertNotNull(renderSvgImage(svg, 4096, 64, 8, options)).bitmap.toPixelMap()
+        }
+        val pixels = assertNotNull(renderSvgImage(svg, SvgParseOptions { maxBytes = 4096 }, options)).bitmap.toPixelMap()
         assertEquals(Color.Blue, pixels[4, 4])
     }
 
     @Test
     fun repeatedAllShorthandDeduplicatesAndEnforcesSelectorWorkBudget() = svgRasterTest {
         val svg = """<svg width='8' height='8'><rect width='8' height='8' fill='red'/></svg>""".encodeToByteArray()
-        val deduplicated = assertNotNull(renderSvgImage(svg, 4096, 64, 8, SvgRenderOptions(
-            additionalCss = "rect { ${"all:initial;".repeat(20)} width: 8px; height: 8px; fill: lime; }",
-        ))).bitmap.toPixelMap()
+        val deduplicated = assertNotNull(renderSvgImage(
+            svg,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions {
+                maxLayoutSide = 64
+                maxRasterSide = 8
+                additionalCss = "rect { ${"all:initial;".repeat(20)} width: 8px; height: 8px; fill: lime; }"
+            },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Green, deduplicated[4, 4])
 
-        val excessive = renderSvgImage(svg, 512_000, 64, 8, SvgRenderOptions(
-            additionalCss = "rect { ${"all:initial;".repeat(30_000)} fill: lime; }",
-        ))
+        val excessive = renderSvgImage(
+            svg,
+            SvgParseOptions { maxBytes = 512_000 },
+            SvgRenderOptions {
+                maxLayoutSide = 64
+                maxRasterSide = 8
+                additionalCss = "rect { ${"all:initial;".repeat(30_000)} fill: lime; }"
+            },
+        )
         kotlin.test.assertNull(excessive)
     }
 
@@ -216,7 +250,11 @@ class SvgStyleSheetsTest {
                 <rect id="b" x="8" width="8" height="8" fill="red"/>
             </svg>
         """.trimIndent().encodeToByteArray()
-        val pixels = assertNotNull(renderSvgImage(svg, 4096, 32, 16)).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            svg,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 16 },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Green, pixels[4, 4])
         assertEquals(Color.Blue, pixels[12, 4])
     }

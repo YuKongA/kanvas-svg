@@ -11,7 +11,8 @@ import kotlin.test.assertTrue
 class SvgCssFilterRasterTest {
     private fun pixels(body: String): PixelMap = assertNotNull(renderSvgImage(
         "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='32'>$body</svg>".encodeToByteArray(),
-        maxBytes = 8192, maxSide = 64, rasterSide = 64,
+        SvgParseOptions { maxBytes = 8192 },
+        SvgRenderOptions { maxLayoutSide = 64; maxRasterSide = 64 },
     )).bitmap.toPixelMap()
 
     @Test

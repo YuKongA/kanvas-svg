@@ -103,6 +103,7 @@ class SvgTextAreaRasterTest {
     private fun render(body: String): PixelMap = assertNotNull(renderSvgImage(
         """<svg xmlns="http://www.w3.org/2000/svg" width="96" height="84" font-family="monospace" version="1.2" baseProfile="tiny">$body</svg>"""
             .encodeToByteArray(),
-        9_000, 96, 96,
+        SvgParseOptions { maxBytes = 9_000 },
+        SvgRenderOptions { maxLayoutSide = 96; maxRasterSide = 96 },
     )).bitmap.toPixelMap()
 }

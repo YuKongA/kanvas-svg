@@ -16,7 +16,9 @@ class SvgResolvedImageTest {
             <image width="8" height="8" href="asset.png"/>
             <rect x="8" width="8" height="8" filter="url(#tile)"/>
         """)
-        val withoutResolver = assertNotNull(renderSvgImage(bytes, 4096, 32, 16)).bitmap.toPixelMap()
+        val withoutResolver = assertNotNull(renderSvgImage(
+            bytes, SvgParseOptions { maxBytes = 4096 }, SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 16 },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Transparent, withoutResolver[3, 4])
         assertEquals(Color.Transparent, withoutResolver[12, 4])
 
@@ -24,12 +26,20 @@ class SvgResolvedImageTest {
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", base64 = true,
         ))
         var calls = 0
-        val pixels = assertNotNull(renderSvgImage(bytes, 4096, 32, 16) { href ->
-            if (href == "asset.png") {
-                calls++
-                resource
-            } else null
-        }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            bytes,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions {
+                maxLayoutSide = 32
+                maxRasterSide = 16
+                imageResolver = SvgImageResolver { href ->
+                    if (href == "asset.png") {
+                        calls++
+                        resource
+                    } else null
+                }
+            },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Red, pixels[3, 4])
         assertEquals(Color.Red, pixels[12, 4])
         assertEquals(1, calls)
@@ -48,14 +58,22 @@ class SvgResolvedImageTest {
             <rect x="8" width="8" height="8" fill="lime"/>
             <image x="8" width="8" height="8" href="nested.svg"/>
         """))
-        val pixels = assertNotNull(renderSvgImage(document, 4096, 32, 16) { href ->
-            when (href) {
-                "tile.svg" -> tile
-                "bad.svg" -> SvgImageResource(SVG_MIME_TYPE, "<invalid>".encodeToByteArray())
-                "nested.svg" -> SvgImageResource(SVG_MIME_TYPE, svg("""<rect width="16" height="8" fill="red"/>"""))
-                else -> null
-            }
-        }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            document,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions {
+                maxLayoutSide = 32
+                maxRasterSide = 16
+                imageResolver = SvgImageResolver { href ->
+                    when (href) {
+                        "tile.svg" -> tile
+                        "bad.svg" -> SvgImageResource(SVG_MIME_TYPE, "<invalid>".encodeToByteArray())
+                        "nested.svg" -> SvgImageResource(SVG_MIME_TYPE, svg("""<rect width="16" height="8" fill="red"/>"""))
+                        else -> null
+                    }
+                }
+            },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Green, pixels[3, 4])
         assertEquals(Color.Blue, pixels[10, 4])
         assertEquals(Color.Transparent, pixels[14, 4])
@@ -73,7 +91,11 @@ class SvgResolvedImageTest {
                 <rect x="2" width="4" height="8" fill="lime"/>
             </svg>
         """.trimIndent().encodeToByteArray())
-        val pixels = assertNotNull(renderSvgImage(document, 4096, 32, 16) { tile }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            document,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 16; imageResolver = SvgImageResolver { tile } },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Transparent, pixels[1, 4])
         assertEquals(Color.Green, pixels[4, 4])
         assertEquals(Color.Transparent, pixels[9, 4])
@@ -92,7 +114,11 @@ class SvgResolvedImageTest {
                 <rect width="8" height="8" fill="lime"/>
             </svg>
         """.trimIndent().encodeToByteArray())
-        val pixels = assertNotNull(renderSvgImage(document, 4096, 32, 16) { tile }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            document,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 16; imageResolver = SvgImageResolver { tile } },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Green, pixels[7, 6])
         assertEquals(Color.Green, pixels[15, 1])
         assertEquals(Color.Transparent, pixels[15, 6])
@@ -105,10 +131,14 @@ class SvgResolvedImageTest {
                 <rect width="2" height="2" fill="red"/><rect x="2" width="2" height="2" fill="blue"/>
             </svg>
         """.trimIndent().encodeToByteArray())
-        fun pixels(style: String, aspect: String = "xMinYMin slice") = assertNotNull(renderSvgImage(svg("""
-            <style>image { object-fit: contain; object-position: bottom }</style>
-            <image x="4" width="8" height="8" href="wide.svg" style="$style" preserveAspectRatio="$aspect"/>
-        """), 4096, 32, 16) { tile }).bitmap.toPixelMap()
+        fun pixels(style: String, aspect: String = "xMinYMin slice") = assertNotNull(renderSvgImage(
+            svg("""
+                <style>image { object-fit: contain; object-position: bottom }</style>
+                <image x="4" width="8" height="8" href="wide.svg" style="$style" preserveAspectRatio="$aspect"/>
+            """),
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 16; imageResolver = SvgImageResolver { tile } },
+        )).bitmap.toPixelMap()
 
         // CSS Images 3 §4.5–4.6 and SVG 2 §12.3: contain creates an 8×4 object at the bottom.
         val contain = pixels("object-fit: invalid; object-position: 5")
@@ -155,7 +185,11 @@ class SvgResolvedImageTest {
             <image width="8" height="8" href="wide.svg" style="object-fit:contain"/>
             <image x="8" y="2" width="4" height="2" href="wide.svg"/>
         """)
-        val pixels = assertNotNull(renderSvgImage(document, 4096, 32, 16) { tile }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            document,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 16; imageResolver = SvgImageResolver { tile } },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Transparent, pixels[6, 1])
         assertEquals(Color.Green, pixels[6, 3])
         assertEquals(Color.Red, pixels[9, 3])
@@ -173,7 +207,11 @@ class SvgResolvedImageTest {
             val tile = SvgImageResource(SVG_MIME_TYPE, """
                 <svg xmlns="http://www.w3.org/2000/svg" $geometry><rect width="2" height="1" fill="lime"/></svg>
             """.trimIndent().encodeToByteArray())
-            val pixels = assertNotNull(renderSvgImage(document, 4096, 32, 16) { tile }).bitmap.toPixelMap()
+            val pixels = assertNotNull(renderSvgImage(
+                document,
+                SvgParseOptions { maxBytes = 4096 },
+                SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 16; imageResolver = SvgImageResolver { tile } },
+            )).bitmap.toPixelMap()
             assertEquals(Color.Green, pixels[3, lastPaintedRow], geometry)
             assertEquals(Color.Transparent, pixels[4, lastPaintedRow], geometry)
             assertEquals(Color.Transparent, pixels[3, lastPaintedRow + 1], geometry)
@@ -192,7 +230,11 @@ class SvgResolvedImageTest {
         val tile = SvgImageResource(SVG_MIME_TYPE, """
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 4"><rect width="8" height="4" fill="lime"/></svg>
         """.trimIndent().encodeToByteArray())
-        val pixels = assertNotNull(renderSvgImage(document, 4096, 32, 16) { tile }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            document,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 16; imageResolver = SvgImageResolver { tile } },
+        )).bitmap.toPixelMap()
         for (x in 0 until 16) {
             val alpha = if (x in 3..6 || x in 8..15) 128f / 255f else 0f
             assertEquals(alpha, pixels[x, 4].alpha, "x=$x")
@@ -206,7 +248,15 @@ class SvgResolvedImageTest {
             <image x="8" width="8" height="8" href="tile.svg" clip="rect(1,2,3,4)" viewport-fill="blue" preserveAspectRatio="none"/>
         """)
         val tile = SvgImageResource(SVG_MIME_TYPE, svg("""<rect x="8" width="8" height="8" fill="lime"/>"""))
-        val pixels = assertNotNull(renderSvgImage(document, 4096, 32, 16) { if (it == "tile.svg") tile else null }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            document,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions {
+                maxLayoutSide = 32
+                maxRasterSide = 16
+                imageResolver = SvgImageResolver { if (it == "tile.svg") tile else null }
+            },
+        )).bitmap.toPixelMap()
         for (y in 0 until 8) for (x in 0 until 16) {
             val expected = when {
                 y !in 1..4 -> Color.Transparent
@@ -225,9 +275,15 @@ class SvgResolvedImageTest {
             <image x="8" width="8" height="8" href="two.svg"/>
         """)
         val bytes = svg("""<!--${"x".repeat(220)}--><rect width="16" height="8" fill="red"/>""")
-        val pixels = assertNotNull(renderSvgImage(document, 400, 32, 16) {
-            SvgImageResource(SVG_MIME_TYPE, bytes)
-        }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            document,
+            SvgParseOptions { maxBytes = 400 },
+            SvgRenderOptions {
+                maxLayoutSide = 32
+                maxRasterSide = 16
+                imageResolver = SvgImageResolver { SvgImageResource(SVG_MIME_TYPE, bytes) }
+            },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Red, pixels[3, 4])
         assertEquals(Color.Transparent, pixels[12, 4])
     }
@@ -244,7 +300,9 @@ class SvgResolvedImageTest {
                 <image width="8" height="8" href="$href"/>
                 <rect x="8" width="8" height="8" fill="blue"/>
             """)
-            val pixels = assertNotNull(renderSvgImage(bytes, 4096, 32, 16)).bitmap.toPixelMap()
+            val pixels = assertNotNull(renderSvgImage(
+                bytes, SvgParseOptions { maxBytes = 4096 }, SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 16 },
+            )).bitmap.toPixelMap()
             assertEquals(Color.Transparent, pixels[3, 4], href)
             assertEquals(Color.Blue, pixels[12, 4], href)
         }

@@ -62,8 +62,13 @@ class SvgOpenTypeFontRasterTest {
     }
 
     private fun render(side: Int, svg: String) = assertNotNull(renderSvgImage(
-        svg.trimIndent().encodeToByteArray(), maxBytes = 16_384, maxSide = side, rasterSide = side,
-        options = SvgRenderOptions(fontResolver = SvgFontResolver { _, _, _ -> fixture }),
+        svg.trimIndent().encodeToByteArray(),
+        SvgParseOptions { maxBytes = 16_384 },
+        SvgRenderOptions {
+            maxLayoutSide = side
+            maxRasterSide = side
+            fontResolver = SvgFontResolver { _, _, _ -> fixture }
+        },
     )).bitmap.toPixelMap()
 }
 

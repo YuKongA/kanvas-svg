@@ -25,7 +25,11 @@ class SvgAvifDeviceTest {
                 <image width="16" height="16" href="data:image/avif;base64,$avif"/>
             </svg>
         """.trimIndent().encodeToByteArray()
-        val bitmap = checkNotNull(renderSvgImage(svg, 4096, 16, 16)).bitmap.asAndroidBitmap()
+        val bitmap = checkNotNull(renderSvgImage(
+            svg,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 16; maxRasterSide = 16 },
+        )).bitmap.asAndroidBitmap()
         try {
             assertEquals(Color.RED, bitmap.getPixel(3, 7))
             assertEquals(Color.BLUE, bitmap.getPixel(12, 7))

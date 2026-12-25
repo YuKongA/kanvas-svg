@@ -177,6 +177,7 @@ class SvgMarkerPlacementTest {
 
     private fun render(body: String): PixelMap = assertNotNull(renderSvgImage(
         "<svg xmlns='http://www.w3.org/2000/svg' width='96' height='48'>$body</svg>".encodeToByteArray(),
-        maxBytes = 4096, maxSide = 96, rasterSide = 96,
+        SvgParseOptions { maxBytes = 4096 },
+        SvgRenderOptions { maxLayoutSide = 96; maxRasterSide = 96 },
     )).bitmap.toPixelMap()
 }

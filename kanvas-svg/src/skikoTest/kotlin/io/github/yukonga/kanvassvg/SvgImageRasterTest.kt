@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.PixelMap
 import androidx.compose.ui.graphics.toPixelMap
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -26,7 +27,11 @@ class SvgImageRasterTest {
             <rect x="16" width="4" height="4" fill="red" l:fill="blue"/>
         </svg>""".encodeToByteArray()
         for (input in SvgInput.entries) {
-            val pixels = assertNotNull(renderSvgImage(bytes, 4096, 32, 20, input)).bitmap.toPixelMap()
+            val pixels = assertNotNull(renderSvgImage(
+                bytes,
+                SvgParseOptions { this.input = input; maxBytes = 4096 },
+                SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 20 },
+            )).bitmap.toPixelMap()
             assertEquals(Color.Green, pixels[1, 2])
             assertEquals(Color.Green, pixels[5, 2])
             assertEquals(Color.Transparent, pixels[9, 2])
@@ -45,7 +50,8 @@ class SvgImageRasterTest {
                     <s:defs><s:rect id="tile" width="8" height="8"/></s:defs>
                     <s:use ref:href="#tile" class="accent" fill="red" x="4" y="2"/>
                 </s:svg>""".encodeToByteArray(),
-            maxBytes = 4096, maxSide = 64, rasterSide = 24,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 64; maxRasterSide = 24 },
         ))
         assertEquals(48, raster.width)
         assertEquals(24, raster.height)
@@ -217,13 +223,21 @@ class SvgImageRasterTest {
             val bytes = """<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8" viewBox="$box">
                 <rect x="2" y="2" width="4" height="4" fill="lime"/>
             </svg>""".encodeToByteArray()
-            val raster = assertNotNull(renderSvgImage(bytes, 4096, 32, 16), box)
+            val raster = assertNotNull(renderSvgImage(
+                bytes,
+                SvgParseOptions { maxBytes = 4096 },
+                SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 16 },
+            ), box)
             assertEquals(16, raster.width, box)
             assertEquals(8, raster.height, box)
             val pixels = raster.bitmap.toPixelMap()
             assertEquals(Color.Green, pixels[3, 3], box)
             assertEquals(Color.Transparent, pixels[8, 3], box)
-            assertNull(renderSvgImage(bytes, 4096, 32, 16, SvgInput.Readme), box)
+            assertNull(renderSvgImage(
+                bytes,
+                SvgParseOptions { input = SvgInput.Readme; maxBytes = 4096 },
+                SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 16 },
+            ), box)
         }
     }
 
@@ -289,7 +303,11 @@ class SvgImageRasterTest {
         assertEquals(0xff00ff00.toInt(), pixels[31, 1].toArgb())
 
         val bytes = "<svg width='4' height='4' viewBox='0 0 4 4'><rect width='4' height='4'/><view id='disabled' viewBox='0 0 0 4'/></svg>".encodeToByteArray()
-        val selected = assertNotNull(renderSvgImage(bytes, 4096, 32, 4, "disabled")).bitmap.toPixelMap()
+        val selected = assertNotNull(renderSvgImage(
+            bytes,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 4; fragment = "disabled" },
+        )).bitmap.toPixelMap()
         assertEquals(0f, selected[1, 1].alpha)
     }
 
@@ -333,7 +351,11 @@ class SvgImageRasterTest {
     fun embeddedRasterAutoSizeUsesOriginalDimensionsAfterSampling() = svgRasterTest {
         val png = "iVBORw0KGgoAAAANSUhEUgAAAAkAAAADCAIAAADOaLIhAAAAEElEQVR4nGNg+M+AE5EpBwBqIhrmJp9HhgAAAABJRU5ErkJggg=="
         val input = "<svg width='12' height='12'><image href='data:image/png;base64,$png'/></svg>".encodeToByteArray()
-        val pixels = assertNotNull(renderSvgImage(input, 4096, 32, 8)).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            input,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 8 },
+        )).bitmap.toPixelMap()
         for (y in 0 until 8) for (x in 0 until 8) {
             assertEquals(if (x < 6 && y < 2) 0xff00ff00.toInt() else 0, pixels[x, y].toArgb(), "($x,$y)")
         }
@@ -496,21 +518,47 @@ class SvgImageRasterTest {
     @Test
     fun rejectsMalformedXmlAndOverBudgetInputBeforeRendering() = svgRasterTest {
         val valid = "<svg width='20' height='10'/>".encodeToByteArray()
-        assertNull(renderSvgImage(valid, valid.size - 1, 32, 32))
-        assertNull(renderSvgImage(valid, 4096, 19, 32))
-        assertNull(renderSvgImage(valid, 4096, 32, 0))
+        assertNull(renderSvgImage(
+            valid,
+            SvgParseOptions { maxBytes = valid.size - 1 },
+            SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 32 },
+        ))
+        assertNull(renderSvgImage(
+            valid,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 19; maxRasterSide = 32 },
+        ))
+        assertFailsWith<IllegalArgumentException> {
+            renderSvgImage(
+                valid,
+                SvgParseOptions { maxBytes = 4096 },
+                SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 0 },
+            )
+        }
         for (input in SvgInput.entries) {
             for (xml in listOf(
                 "<svg><g></svg>", "<svg xmlns='urn:other'/>",
                 "<svg/>trailing XML text",
                 "<!-- before --><!DOCTYPE svg [<!ENTITY x '&x;'>]><svg><title>&x;</title></svg>",
-            )) assertNull(renderSvgImage(xml.encodeToByteArray(), 4096, 512, 32, input), xml)
+            )) assertNull(renderSvgImage(
+                xml.encodeToByteArray(),
+                SvgParseOptions { this.input = input; maxBytes = 4096 },
+                SvgRenderOptions { maxLayoutSide = 512; maxRasterSide = 32 },
+            ), xml)
             val invalidUtf8 = "<svg><desc>".encodeToByteArray() + byteArrayOf(0xc3.toByte()) +
                 "</desc></svg>".encodeToByteArray()
-            assertNull(renderSvgImage(invalidUtf8, 4096, 512, 32, input))
+            assertNull(renderSvgImage(
+                invalidUtf8,
+                SvgParseOptions { this.input = input; maxBytes = 4096 },
+                SvgRenderOptions { maxLayoutSide = 512; maxRasterSide = 32 },
+            ))
         }
         val cycle = "<svg xmlns:x='http://www.w3.org/1999/xlink'><g id='a'><use x:href='#a'/></g></svg>"
-        assertNull(renderSvgImage(cycle.encodeToByteArray(), 4096, 512, 32, SvgInput.Readme))
+        assertNull(renderSvgImage(
+            cycle.encodeToByteArray(),
+            SvgParseOptions { input = SvgInput.Readme; maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 512; maxRasterSide = 32 },
+        ))
     }
 
     @Test
@@ -520,7 +568,11 @@ class SvgImageRasterTest {
         bytes[0] = 0xff.toByte()
         bytes[1] = 0xfe.toByte()
         for ((index, char) in xml.withIndex()) bytes[2 + index * 2] = char.code.toByte()
-        val result = assertNotNull(renderSvgImage(bytes, 4096, 32, 32))
+        val result = assertNotNull(renderSvgImage(
+            bytes,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 32 },
+        ))
         assertEquals(2, result.width)
         assertEquals(3, result.height)
         assertEquals(0xff000000.toInt(), result.bitmap.toPixelMap()[1, 1].toArgb())
@@ -652,7 +704,11 @@ class SvgImageRasterTest {
 
         val cycle = """<svg width="40" height="16"><use href="#a%20b"/>
             <defs><g id="a b"><use href="#a%20b"/></g></defs></svg>""".encodeToByteArray()
-        assertNull(renderSvgImage(cycle, 4096, 64, 40, SvgInput.Readme))
+        assertNull(renderSvgImage(
+            cycle,
+            SvgParseOptions { input = SvgInput.Readme; maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 64; maxRasterSide = 40 },
+        ))
     }
 
     @Test
@@ -663,14 +719,25 @@ class SvgImageRasterTest {
             <rect width="20" height="16" fill="red"/>
             <rect id="blue" x="20" width="20" height="16" fill="blue"/>
         </svg>""".encodeToByteArray()
-        fun pixel(fragment: String, x: Int) = assertNotNull(renderSvgImage(bytes, 4096, 64, 40, fragment))
-            .bitmap.toPixelMap()[x, 8].toArgb()
+        fun pixel(fragment: String, x: Int) = assertNotNull(renderSvgImage(
+            bytes,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 64; maxRasterSide = 40; this.fragment = fragment },
+        )).bitmap.toPixelMap()[x, 8].toArgb()
         assertEquals(0xff0000ff.toInt(), pixel("#right", 5))
         assertEquals(0xff0000ff.toInt(), pixel("#xpointer(id('right'))", 5))
         assertEquals(0xff0000ff.toInt(), pixel("svgView(viewBox(0,0,20,16);preserveAspectRatio(none);transform(translate(-20)))", 5))
         assertEquals(0xff00ff00.toInt(), pixel("#bl%75e", 25))
-        assertNull(renderSvgImage(bytes, 4096, 64, 40, "svgView(viewBox(0,0,20,16);viewBox(0,0,20,16))"))
-        assertNull(renderSvgImage(bytes, 4096, 64, 40, "#missing"))
+        assertNull(renderSvgImage(
+            bytes,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 64; maxRasterSide = 40; fragment = "svgView(viewBox(0,0,20,16);viewBox(0,0,20,16))" },
+        ))
+        assertNull(renderSvgImage(
+            bytes,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 64; maxRasterSide = 40; fragment = "#missing" },
+        ))
     }
 
     @Test
@@ -687,7 +754,11 @@ class SvgImageRasterTest {
                 <rect id="ink" width="2" height="2"/>
             </svg>
         </svg>""".encodeToByteArray()
-        fun raster(fragment: String) = renderSvgImage(bytes, 4096, 32, 16, fragment)
+        fun raster(fragment: String) = renderSvgImage(
+            bytes,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 16; this.fragment = fragment },
+        )
         val zoom = assertNotNull(raster("#zoom"))
         assertEquals(16, zoom.height)
         assertEquals(Color.Blue, zoom.bitmap.toPixelMap()[12, 12])
@@ -1255,13 +1326,17 @@ class SvgImageRasterTest {
     @Test
     fun scalingTheReferencedPathMovesTextWithoutScalingGlyphs() = svgRasterTest {
         // WPT svg/text/reftests/text-path-transformed.html and its reference, with the SVGs extracted from HTML.
-        fun pixels(path: String) = assertNotNull(renderSvgImage("""
+        fun pixels(path: String) = assertNotNull(renderSvgImage(
+            """
             <svg width="200" height="200" viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg"
                  xmlns:xlink="http://www.w3.org/1999/xlink">
                 $path
                 <text x="0" y="0"><textPath xlink:href="#guide" font-size="40">XXXX</textPath></text>
             </svg>
-        """.encodeToByteArray(), maxBytes = 4096, maxSide = 200, rasterSide = 200)).bitmap.toPixelMap()
+        """.encodeToByteArray(),
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 200; maxRasterSide = 200 },
+        )).bitmap.toPixelMap()
         val actual = pixels("""<path id="guide" d="M 0 50 H 200" stroke="black" transform="scale(2)"/>""")
         val expected = pixels("""<path id="guide" d="M 0 100 H 200" stroke="black" stroke-width="2"/>""")
         assertTrue((65..95).any { y -> (0 until 200).any { x -> expected[x, y].alpha > .5f } })
@@ -5863,6 +5938,7 @@ class SvgImageRasterTest {
 
     private fun render(body: String, rootAttributes: String = "", rasterSide: Int = 40): SvgImageRaster = assertNotNull(renderSvgImage(
         "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='16' $rootAttributes>$body</svg>".encodeToByteArray(),
-        maxBytes = 4096, maxSide = 64, rasterSide = rasterSide,
+        SvgParseOptions { maxBytes = 4096 },
+        SvgRenderOptions { maxLayoutSide = 64; maxRasterSide = rasterSide },
     ))
 }

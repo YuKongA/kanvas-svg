@@ -31,10 +31,18 @@ class SvgIccPaintRasterTest {
         """)
         val calls = mutableListOf<String>()
         val profile = SvgImageResource("application/vnd.iccprofile", swapProfile())
-        val pixels = assertNotNull(renderSvgImage(document, 8192, 32, 32) { href ->
-            calls.add(href)
-            profile.takeIf { href == "profiles/swap.icc" }
-        }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            document,
+            SvgParseOptions { maxBytes = 8192 },
+            SvgRenderOptions {
+                maxLayoutSide = 32
+                maxRasterSide = 32
+                imageResolver = SvgImageResolver { href ->
+                    calls.add(href)
+                    profile.takeIf { href == "profiles/swap.icc" }
+                }
+            },
+        )).bitmap.toPixelMap()
         assertEquals(listOf("profiles/swap.icc"), calls)
         for (x in listOf(4, 12, 20, 25)) assertNear(Color.Blue, pixels[x, 4])
         assertEquals(Color.Transparent, pixels[28, 4])
@@ -52,10 +60,18 @@ class SvgIccPaintRasterTest {
             <rect x="24" width="8" height="8" fill="yellow icc-color(Swap, 1e999, 0, 0)"/>
         """)
         val calls = mutableListOf<String>()
-        val pixels = assertNotNull(renderSvgImage(document, 8192, 32, 32) {
-            calls.add(it)
-            SvgImageResource("application/vnd.iccprofile", if (it == "broken.icc") broken else swapProfile())
-        }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            document,
+            SvgParseOptions { maxBytes = 8192 },
+            SvgRenderOptions {
+                maxLayoutSide = 32
+                maxRasterSide = 32
+                imageResolver = SvgImageResolver {
+                    calls.add(it)
+                    SvgImageResource("application/vnd.iccprofile", if (it == "broken.icc") broken else swapProfile())
+                }
+            },
+        )).bitmap.toPixelMap()
         assertEquals(listOf("broken.icc", "good.icc"), calls)
         assertEquals(Color.Red, pixels[4, 4])
         assertEquals(Color.Green, pixels[12, 4])
@@ -76,22 +92,24 @@ class SvgIccPaintRasterTest {
             <rect x="24" width="8" height="8" fill="red icc-color(Alias, 0, 0, 1)"/>
         """)
         val calls = mutableListOf<String>()
-        val options = SvgRenderOptions(
-            styleSheetLoader = { href ->
+        val options = SvgRenderOptions {
+            maxLayoutSide = 32
+            maxRasterSide = 32
+            styleSheetLoader = SvgStyleSheetLoader { href ->
                 if (href == "theme/paint.css") """
                     @color-profile { name: Precedence; src: url('swap.icc'); }
                     @color-profile { name: Embedded; src: local(missing) url('missing.icc'); }
                     @color-profile { name: Alias; src: sRGB; }
                     .css { fill: red icc-color(Precedence, 1, 0, 0); }
                 """ else null
-            },
+            }
             imageResolver = SvgImageResolver { href ->
                 calls.add(href)
                 if (href == "theme/swap.icc") SvgImageResource("application/octet-stream", swapProfile()) else null
-            },
-        )
-        val parsed = assertNotNull(parseSvgDocument(document, 8192))
-        val pixels = assertNotNull(parsed.render(32, 32, options)).bitmap.toPixelMap()
+            }
+        }
+        val parsed = assertNotNull(parseSvgDocument(document, SvgParseOptions { maxBytes = 8192 }))
+        val pixels = assertNotNull(parsed.render(options)).bitmap.toPixelMap()
         assertEquals(listOf("theme/swap.icc", "theme/missing.icc"), calls)
         assertNear(Color.Blue, pixels[4, 4])
         assertNear(Color.Blue, pixels[12, 4])
@@ -113,14 +131,22 @@ class SvgIccPaintRasterTest {
             </g>
         """)
         val calls = mutableListOf<String>()
-        val pixels = assertNotNull(renderSvgImage(document, 8192, 32, 32) { href ->
-            calls.add(href)
-            when (href) {
-                "icons/sprite.svg" -> SvgImageResource(SVG_MIME_TYPE, sprite)
-                "icons/swap.icc" -> SvgImageResource("application/vnd.iccprofile", swapProfile())
-                else -> null
-            }
-        }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            document,
+            SvgParseOptions { maxBytes = 8192 },
+            SvgRenderOptions {
+                maxLayoutSide = 32
+                maxRasterSide = 32
+                imageResolver = SvgImageResolver { href ->
+                    calls.add(href)
+                    when (href) {
+                        "icons/sprite.svg" -> SvgImageResource(SVG_MIME_TYPE, sprite)
+                        "icons/swap.icc" -> SvgImageResource("application/vnd.iccprofile", swapProfile())
+                        else -> null
+                    }
+                }
+            },
+        )).bitmap.toPixelMap()
         assertEquals(listOf("icons/sprite.svg", "icons/swap.icc"), calls)
         assertNear(Color.Blue, pixels[4, 4])
         assertEquals(Color.Green, pixels[12, 4])
@@ -141,9 +167,17 @@ class SvgIccPaintRasterTest {
             <rect x="16" width="8" height="8" fill="red icc-color(Modern, .2, .4, .1, .5)"/>
             <rect x="24" width="8" height="8" fill="red icc-color(Modern, 0, 0, 0, 0)"/>
         """)
-        val pixels = assertNotNull(renderSvgImage(document, 8192, 32, 32) {
-            SvgImageResource("application/vnd.iccprofile", if (it == "modern.icc") lutAToB else lut16)
-        }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            document,
+            SvgParseOptions { maxBytes = 8192 },
+            SvgRenderOptions {
+                maxLayoutSide = 32
+                maxRasterSide = 32
+                imageResolver = SvgImageResolver {
+                    SvgImageResource("application/vnd.iccprofile", if (it == "modern.icc") lutAToB else lut16)
+                }
+            },
+        )).bitmap.toPixelMap()
         val middleGray = Color(0xff777777)
         assertNear(middleGray, pixels[4, 4])
         assertNear(Color.Black, pixels[12, 4])
@@ -161,10 +195,12 @@ class SvgIccPaintRasterTest {
             <image href="linear.png" x="24" width="8" height="4" image-rendering="pixelated" class="direct"/>
         """)
         val calls = mutableListOf<String>()
-        val options = SvgRenderOptions(
-            styleSheetLoader = { href ->
+        val options = SvgRenderOptions {
+            maxLayoutSide = 32
+            maxRasterSide = 32
+            styleSheetLoader = SvgStyleSheetLoader { href ->
                 if (href == "theme/paint.css") ".direct { color-profile: url('swap.icc'); }" else null
-            },
+            }
             imageResolver = SvgImageResolver { href ->
                 calls.add(href)
                 when (href) {
@@ -172,10 +208,10 @@ class SvgIccPaintRasterTest {
                     "theme/swap.icc" -> SvgImageResource("application/vnd.iccprofile", swapProfile())
                     else -> null
                 }
-            },
-        )
-        val parsed = assertNotNull(parseSvgDocument(document, 8192))
-        val pixels = assertNotNull(parsed.render(32, 32, options)).bitmap.toPixelMap()
+            }
+        }
+        val parsed = assertNotNull(parseSvgDocument(document, SvgParseOptions { maxBytes = 8192 }))
+        val pixels = assertNotNull(parsed.render(options)).bitmap.toPixelMap()
         assertEquals(listOf("linear.png", "theme/swap.icc"), calls)
         assertNear(Color(0x80bc0000), pixels[2, 2])
         assertNear(Color(0x80800000), pixels[10, 2])
@@ -203,13 +239,21 @@ class SvgIccPaintRasterTest {
             <image href="image.jpg" x="8" width="8" height="8" color-profile="Proof"/>
             <image href="image.jpg" x="16" width="8" height="8" color-profile="Intent"/>
         """)
-        val pixels = assertNotNull(renderSvgImage(document, 128 * 1024, 32, 32) { href ->
-            when (href) {
-                "image.jpg" -> SvgImageResource("image/jpeg", original)
-                "proof.icc" -> SvgImageResource("application/vnd.iccprofile", override)
-                else -> null
-            }
-        }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            document,
+            SvgParseOptions { maxBytes = 128 * 1024 },
+            SvgRenderOptions {
+                maxLayoutSide = 32
+                maxRasterSide = 32
+                imageResolver = SvgImageResolver { href ->
+                    when (href) {
+                        "image.jpg" -> SvgImageResource("image/jpeg", original)
+                        "proof.icc" -> SvgImageResource("application/vnd.iccprofile", override)
+                        else -> null
+                    }
+                }
+            },
+        )).bitmap.toPixelMap()
         assertNear(Color.Black, pixels[4, 4])
         assertNear(Color.White, pixels[12, 4])
         assertNear(Color.Black, pixels[20, 4])
@@ -245,13 +289,21 @@ class SvgIccPaintRasterTest {
         """)
         for (fixture in fixtures) {
             val jpeg = Base64.decode(fixture)
-            val pixels = assertNotNull(renderSvgImage(bytes, 4096, 32, 32) { href ->
-                when (href) {
-                    "proof.jpg" -> SvgImageResource("image/jpeg", jpeg)
-                    "proof.icc" -> SvgImageResource("application/vnd.iccprofile", icc)
-                    else -> null
-                }
-            }).bitmap.toPixelMap()
+            val pixels = assertNotNull(renderSvgImage(
+                bytes,
+                SvgParseOptions { maxBytes = 4096 },
+                SvgRenderOptions {
+                    maxLayoutSide = 32
+                    maxRasterSide = 32
+                    imageResolver = SvgImageResolver { href ->
+                        when (href) {
+                            "proof.jpg" -> SvgImageResource("image/jpeg", jpeg)
+                            "proof.icc" -> SvgImageResource("application/vnd.iccprofile", icc)
+                            else -> null
+                        }
+                    }
+                },
+            )).bitmap.toPixelMap()
             assertNear(Color(0xffbcbcbc), pixels[4, 4])
             assertNear(Color.Black, pixels[12, 4])
         }
@@ -265,13 +317,21 @@ class SvgIccPaintRasterTest {
             <image href="linear.png" width="8" height="4" image-rendering="pixelated" color-profile="Missing"/>
             <image href="linear.png" x="8" width="8" height="4" image-rendering="pixelated" color-profile="Proof"/>
         """)
-        val pixels = assertNotNull(renderSvgImage(document, 8192, 32, 32) { href ->
-            when (href) {
-                "linear.png" -> SvgImageResource("image/png", linearRedPng())
-                "proof.icc" -> SvgImageResource("application/vnd.iccprofile", cmyk)
-                else -> null
-            }
-        }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            document,
+            SvgParseOptions { maxBytes = 8192 },
+            SvgRenderOptions {
+                maxLayoutSide = 32
+                maxRasterSide = 32
+                imageResolver = SvgImageResolver { href ->
+                    when (href) {
+                        "linear.png" -> SvgImageResource("image/png", linearRedPng())
+                        "proof.icc" -> SvgImageResource("application/vnd.iccprofile", cmyk)
+                        else -> null
+                    }
+                }
+            },
+        )).bitmap.toPixelMap()
         assertNear(Color(0x80bc0000), pixels[2, 2])
         assertNear(Color(0x80bc0000), pixels[10, 2])
     }

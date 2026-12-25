@@ -75,7 +75,9 @@ class SvgTextDecorationRasterTest {
             </font></defs>
             <text x="12" y="132" font-family="DecorationFixture, sans-serif" font-size="$fontSize" $attributes>$content</text>
         </svg>
-        """.trimIndent().encodeToByteArray(), 4096, 320, 320,
+        """.trimIndent().encodeToByteArray(),
+        SvgParseOptions { maxBytes = 4096 },
+        SvgRenderOptions { maxLayoutSide = 320; maxRasterSide = 320 },
     )).bitmap.toPixelMap()
 
     private inline fun IntRange.countRuns(painted: (Int) -> Boolean): Int {

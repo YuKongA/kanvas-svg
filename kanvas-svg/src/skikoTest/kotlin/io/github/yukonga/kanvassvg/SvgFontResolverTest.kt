@@ -29,7 +29,13 @@ class SvgFontResolverTest {
             font.takeIf { family.equals("Test Alias", ignoreCase = true) }
         }
         fun raster(maxBytes: Int, fontResolver: SvgFontResolver = resolver) = assertNotNull(renderSvgImage(
-            svg, maxBytes, maxSide = 40, rasterSide = 40, options = SvgRenderOptions(fontResolver = fontResolver),
+            svg,
+            SvgParseOptions { this.maxBytes = maxBytes },
+            SvgRenderOptions {
+                maxLayoutSide = 40
+                maxRasterSide = 40
+                this.fontResolver = fontResolver
+            },
         )).bitmap.toPixelMap()
 
         val pixels = raster(font.size * 2)
@@ -65,21 +71,33 @@ class SvgFontResolverTest {
             </svg>
         """.trimIndent().encodeToByteArray()
         val calls = mutableListOf<String>()
-        fun raster(limit: Int) = assertNotNull(renderSvgImage(svg, limit, 40, 40) { href ->
-            calls.add(href)
-            when (href) {
-                "assets/fonts/broken.woff" -> SvgImageResource("font/woff", broken)
-                "assets/fonts/square.woff" -> SvgImageResource("font/woff", woff)
-                else -> null
-            }
-        }).bitmap.toPixelMap()
+        fun raster(limit: Int) = assertNotNull(renderSvgImage(
+            svg,
+            SvgParseOptions { maxBytes = limit },
+            SvgRenderOptions {
+                maxLayoutSide = 40
+                maxRasterSide = 40
+                imageResolver = SvgImageResolver { href ->
+                    calls.add(href)
+                    when (href) {
+                        "assets/fonts/broken.woff" -> SvgImageResource("font/woff", broken)
+                        "assets/fonts/square.woff" -> SvgImageResource("font/woff", woff)
+                        else -> null
+                    }
+                }
+            },
+        )).bitmap.toPixelMap()
         val pixels = raster(4096)
         assertEquals(listOf("assets/fonts/broken.woff", "assets/fonts/square.woff"), calls)
         assertEquals(Color.Black, pixels[8, 12])
         assertEquals(Color.Black, pixels[28, 12])
         assertEquals(Color.Transparent, pixels[18, 12])
         assertEquals(Color.Red, raster(woff.size * 2)[8, 12])
-        val unavailable = assertNotNull(renderSvgImage(svg, 4096, 40, 40)).bitmap.toPixelMap()
+        val unavailable = assertNotNull(renderSvgImage(
+            svg,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 40; maxRasterSide = 40 },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Red, unavailable[8, 12])
     }
 
@@ -96,7 +114,13 @@ class SvgFontResolverTest {
             this[296 + 68] = 4
         }
         fun render(fontBytes: ByteArray) = assertNotNull(renderSvgImage(
-            text, 4096, 24, 24, options = SvgRenderOptions(fontResolver = SvgFontResolver { _, _, _ -> fontBytes }),
+            text,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions {
+                maxLayoutSide = 24
+                maxRasterSide = 24
+                fontResolver = SvgFontResolver { _, _, _ -> fontBytes }
+            },
         )).bitmap.toPixelMap()
         val actual = render(font)
         val changed = render(changedMetrics)
@@ -106,7 +130,8 @@ class SvgFontResolverTest {
 
     @Test
     fun cssFontDataUrlsRenderWoffAndTrueTypeWithTheSameMetrics() = svgRasterTest {
-        fun pixels(format: String, mime: String, base64: String) = assertNotNull(renderSvgImage("""
+        fun pixels(format: String, mime: String, base64: String) = assertNotNull(renderSvgImage(
+            """
             <svg xmlns="http://www.w3.org/2000/svg" width="40" height="24">
                 <style>@font-face { font-family: Alias; src: url('data:$mime;base64,$base64') format('$format'); }</style>
                 <switch>
@@ -114,7 +139,10 @@ class SvgFontResolverTest {
                     <rect width="40" height="24" fill="red"/>
                 </switch>
             </svg>
-        """.trimIndent().encodeToByteArray(), 4096, 40, 40)).bitmap.toPixelMap()
+        """.trimIndent().encodeToByteArray(),
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 40; maxRasterSide = 40 },
+        )).bitmap.toPixelMap()
         val compressed = pixels("woff", "font/woff", squarePeriodWoff)
         val original = pixels("truetype", "font/ttf", squarePeriodFont)
         assertEquals(Color.Black, compressed[8, 12])
@@ -129,11 +157,16 @@ class SvgFontResolverTest {
         val outer = """<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><image width="24" height="24" href="data:image/svg+xml;base64,$encoded"/></svg>""".encodeToByteArray()
         var calls = 0
         val pixels = assertNotNull(renderSvgImage(
-            outer, 8192, 24, 24,
-            options = SvgRenderOptions(fontResolver = SvgFontResolver { _, _, _ ->
-                calls++
-                font
-            }),
+            outer,
+            SvgParseOptions { maxBytes = 8192 },
+            SvgRenderOptions {
+                maxLayoutSide = 24
+                maxRasterSide = 24
+                fontResolver = SvgFontResolver { _, _, _ ->
+                    calls++
+                    font
+                }
+            },
         )).bitmap.toPixelMap()
         assertEquals(0, calls)
         assertEquals(Color.Green, pixels[8, 12])
@@ -154,7 +187,11 @@ class SvgFontResolverTest {
                 <text font-family="RangeAlias" font-weight="700" font-size="16" x="2" y="20">.</text>
             </svg>
         """.trimIndent().encodeToByteArray()
-        val pixels = assertNotNull(renderSvgImage(svg, 4096, 40, 40)).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            svg,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 40; maxRasterSide = 40 },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Black, pixels[8, 12])
     }
 }

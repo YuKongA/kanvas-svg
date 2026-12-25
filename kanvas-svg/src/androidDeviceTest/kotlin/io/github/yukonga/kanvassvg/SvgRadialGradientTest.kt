@@ -19,7 +19,9 @@ class SvgRadialGradientTest {
               </radialGradient>
               <rect width="40" height="16" fill="url(#ink)"/>
             </svg>
-            """.trimIndent().encodeToByteArray(), 4096, 40, 40, SvgRenderOptions(),
+            """.trimIndent().encodeToByteArray(),
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 40; maxRasterSide = 40 },
         )).bitmap.asAndroidBitmap()
         try {
             val outside = bitmap.getPixel(8, 4)
@@ -46,7 +48,8 @@ class SvgRadialGradientTest {
               <rect width="48" height="16" fill="url(#ink)"/>
             </svg>
             """.trimIndent().encodeToByteArray(),
-            4096, 96, 96, SvgRenderOptions(),
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 96; maxRasterSide = 96 },
         )).bitmap.asAndroidBitmap()
         val bitmap = render("gradientTransform='translate(2 8)'", 10, 2, 0)
         val reference = render("", 12, 4, 8)

@@ -37,11 +37,11 @@ class SvgInternalEntityTest {
             }
         }
         for (bytes in listOf(encoded, utf16)) {
-            val document = assertNotNull(parseSvgDocument(bytes, maxBytes = 4096))
-            val pixels = assertNotNull(document.render(maxSide = 16, rasterSide = 16)).bitmap.toPixelMap()
+            val document = assertNotNull(parseSvgDocument(bytes, SvgParseOptions { maxBytes = 4096 }))
+            val pixels = assertNotNull(document.render(SvgRenderOptions { maxLayoutSide = 16; maxRasterSide = 16 })).bitmap.toPixelMap()
             assertEquals(Color.Green, pixels[4, 4])
             assertEquals(Color.Green, pixels[12, 4])
-            assertNull(parseSvgDocument(bytes, 4096, SvgInput.Readme))
+            assertNull(parseSvgDocument(bytes, SvgParseOptions { input = SvgInput.Readme; maxBytes = 4096 }))
         }
     }
 
@@ -58,10 +58,14 @@ class SvgInternalEntityTest {
                 &pair;
             </svg>
         """.trimIndent().encodeToByteArray()
-        val pixels = assertNotNull(renderSvgImage(bytes, 4096, 16, 16)).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            bytes,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 16; maxRasterSide = 16 },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Green, pixels[4, 4])
         assertEquals(Color.Green, pixels[12, 4])
-        assertNull(parseSvgDocument(bytes, 4096, SvgInput.Readme))
+        assertNull(parseSvgDocument(bytes, SvgParseOptions { input = SvgInput.Readme; maxBytes = 4096 }))
     }
 
     @Test
@@ -71,7 +75,7 @@ class SvgInternalEntityTest {
                 <!DOCTYPE svg [<!ENTITY fragment "$replacement">]>
                 <svg width="8" height="8"><g>&fragment;</g></svg>
             """.trimIndent().encodeToByteArray()
-            assertNull(parseSvgDocument(bytes, 4096), replacement)
+            assertNull(parseSvgDocument(bytes, SvgParseOptions { maxBytes = 4096 }), replacement)
         }
     }
 
@@ -85,11 +89,11 @@ class SvgInternalEntityTest {
             """<!ENTITY paint "<rect/>">""",
         )
         for (declarations in unsafeDeclarations) {
-            assertNull(parseSvgDocument(svg(declarations, "&paint;"), 4096), declarations)
+            assertNull(parseSvgDocument(svg(declarations, "&paint;"), SvgParseOptions { maxBytes = 4096 }), declarations)
         }
         val large = svg("""<!ENTITY paint "${"0".repeat(128)}">""", "&paint;".repeat(16))
-        assertNotNull(parseSvgDocument(large, 4096))
-        assertNull(parseSvgDocument(large, large.size))
+        assertNotNull(parseSvgDocument(large, SvgParseOptions { maxBytes = 4096 }))
+        assertNull(parseSvgDocument(large, SvgParseOptions { maxBytes = large.size }))
     }
 
     @Test
@@ -118,11 +122,19 @@ class SvgInternalEntityTest {
                 <text x="4" y="24" font-size="20" fill="lime"><tspan>Hello</tspan> <tspan>World</tspan></text>
             </svg>
         """.trimIndent().encodeToByteArray()
-        val expected = assertNotNull(renderSvgImage(equivalent, 4096, 128, 128)).bitmap.toPixelMap()
-        val actual = assertNotNull(renderSvgImage(source, 4096, 128, 128)).bitmap.toPixelMap()
+        val expected = assertNotNull(renderSvgImage(
+            equivalent,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 128; maxRasterSide = 128 },
+        )).bitmap.toPixelMap()
+        val actual = assertNotNull(renderSvgImage(
+            source,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 128; maxRasterSide = 128 },
+        )).bitmap.toPixelMap()
         assertTrue((0 until 32).any { y -> (0 until 128).any { x -> actual[x, y].alpha > 0f } })
         for (y in 0 until 32) for (x in 0 until 128) assertEquals(expected[x, y], actual[x, y])
-        assertNull(parseSvgDocument(source, 4096, SvgInput.Readme))
+        assertNull(parseSvgDocument(source, SvgParseOptions { input = SvgInput.Readme; maxBytes = 4096 }))
     }
 
     @Test
@@ -150,8 +162,8 @@ class SvgInternalEntityTest {
     @Test
     fun rejectsOtherAttributeDeclarations() {
         val requiredId = svg("<!ATTLIST rect id ID #REQUIRED>", "lime")
-        assertNotNull(parseSvgDocument(requiredId, 4096))
-        assertNull(parseSvgDocument(requiredId, 4096, SvgInput.Readme))
+        assertNotNull(parseSvgDocument(requiredId, SvgParseOptions { maxBytes = 4096 }))
+        assertNull(parseSvgDocument(requiredId, SvgParseOptions { input = SvgInput.Readme; maxBytes = 4096 }))
         for (declaration in listOf(
             "<!ATTLIST rect fill CDATA 'red'>",
             "<!ATTLIST rect id ID 'default'>",
@@ -159,7 +171,7 @@ class SvgInternalEntityTest {
             "<!ATTLIST rect id ID #IMPLIED>",
             "<!ATTLIST rect id ID #REQUIRED fill CDATA 'red'>",
         )) {
-            assertNull(parseSvgDocument(svg(declaration, "lime"), 4096), declaration)
+            assertNull(parseSvgDocument(svg(declaration, "lime"), SvgParseOptions { maxBytes = 4096 }), declaration)
         }
     }
 
@@ -176,9 +188,15 @@ class SvgInternalEntityTest {
             </svg>
         """.trimIndent().encodeToByteArray()
         // Raw bytes of both resources (~500 B) fit in 640 B, but combined expanded XML (~740 B) exceeds 640 B.
-        val pixels = assertNotNull(renderSvgImage(document, maxBytes = 640, maxSide = 32, rasterSide = 16) {
-            SvgImageResource(SVG_MIME_TYPE, payload)
-        }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            document,
+            SvgParseOptions { maxBytes = 640 },
+            SvgRenderOptions {
+                maxLayoutSide = 32
+                maxRasterSide = 16
+                imageResolver = SvgImageResolver { SvgImageResource(SVG_MIME_TYPE, payload) }
+            },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Green, pixels[4, 4])
         assertEquals(Color.Transparent, pixels[12, 4])
     }

@@ -23,7 +23,7 @@ fun main(args: Array<String>) {
         require(dimensions.size == 2 && width != null && height != null && width in 1..MaxSide && height in 1..MaxSide) {
             "Invalid document viewport: $size"
         }
-        SvgViewport(width.toFloat(), height.toFloat())
+        SvgSize(width, height)
     }
     val root = File(args[0]).canonicalFile
     require(root.isDirectory) { "Suite root is not a directory: $root" }
@@ -58,7 +58,7 @@ private data class Result(
     val note: String = "",
 )
 
-private fun compare(root: File, fields: List<String>, viewport: SvgViewport?, captures: File?): Result {
+private fun compare(root: File, fields: List<String>, viewport: SvgSize?, captures: File?): Result {
     val (sourcePath, relation, targetPath, status, query) = fields
     val blank = status == "blank-pair"
     val html = status == "html-reference"
@@ -122,12 +122,19 @@ private fun File.localFile(path: String): File? {
     return source.takeIf { it.toPath().startsWith(toPath()) && it.isFile }
 }
 
-private fun raster(root: File, file: File, side: Int, fragment: String = "", viewport: SvgViewport? = null): PixelMap? {
-    val document = parseSvgInput(file.readBytes(), MaxBytes, SvgInput.Static) ?: return null
-    return renderSvgRaster(document, MaxBytes, MaxSide, side, SvgInput.Static, fragment,
-        maxRasterScale = 1f, documentViewport = viewport, imageResolver = { root.referenceImage(file, it) },
-        styleSheetLoader = { href -> root.referenceResource(file, href)?.takeIf { it.extension.equals("css", true) }?.readText() },
-    )?.bitmap?.toPixelMap()
+private fun raster(root: File, file: File, side: Int, fragment: String = "", viewport: SvgSize? = null): PixelMap? {
+    val document = parseSvgDocument(file.readBytes(), SvgParseOptions { maxBytes = MaxBytes }) ?: return null
+    return document.render(SvgRenderOptions {
+        this.viewport = viewport
+        maxLayoutSide = MaxSide
+        maxRasterSide = side
+        maxRasterScale = 1f
+        this.fragment = fragment.takeIf(String::isNotEmpty)
+        imageResolver = SvgImageResolver { root.referenceImage(file, it) }
+        styleSheetLoader = SvgStyleSheetLoader { href ->
+            root.referenceResource(file, href)?.takeIf { it.extension.equals("css", true) }?.readText()
+        }
+    })?.bitmap?.toPixelMap()
 }
 
 private fun File.referenceResource(document: File, href: String): File? {

@@ -72,6 +72,11 @@ class SvgLinearCompositingTest {
 
     private fun render(body: String, resolver: SvgImageResolver? = null) = assertNotNull(renderSvgImage(
         """<svg xmlns="http://www.w3.org/2000/svg" width="40" height="16">$body</svg>""".encodeToByteArray(),
-        16_384, 40, 40, SvgRenderOptions(imageResolver = resolver),
+        SvgParseOptions { maxBytes = 16_384 },
+        SvgRenderOptions {
+            maxLayoutSide = 40
+            maxRasterSide = 40
+            imageResolver = resolver
+        },
     )).bitmap.toPixelMap()
 }

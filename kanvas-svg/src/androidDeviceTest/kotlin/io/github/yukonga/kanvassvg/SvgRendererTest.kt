@@ -249,7 +249,12 @@ class SvgRendererTest {
     @Test
     fun renderSvgImageRespectsTheRasterSideLimit() {
         val bytes = """<svg width="1460" height="730"><rect width="1460" height="730" fill="blue"/></svg>""".encodeToByteArray()
-        val bitmap = checkNotNull(renderSvgImage(bytes, 4096, 8192, 192, SvgInput.Readme)).bitmap.asAndroidBitmap()
+        val parseOptions = SvgParseOptions { maxBytes = 4096; input = SvgInput.Readme }
+        val bitmap = checkNotNull(renderSvgImage(
+            bytes,
+            parseOptions,
+            SvgRenderOptions { maxLayoutSide = 8192; maxRasterSide = 192 },
+        )).bitmap.asAndroidBitmap()
         try {
             assertEquals(192, bitmap.width)
             assertEquals(96, bitmap.height)
@@ -257,13 +262,19 @@ class SvgRendererTest {
         } finally {
             bitmap.recycle()
         }
-        assertNull(renderSvgImage(bytes, 4096, 8192, 0, SvgInput.Readme))
+        assertThrows(IllegalArgumentException::class.java) {
+            SvgRenderOptions { maxLayoutSide = 8192; maxRasterSide = 0 }
+        }
     }
 
     @Test
     fun renderSvgImageWrapsTheAndroidRaster() {
         val bytes = "<svg width='24' viewBox='0 0 12 6'><rect width='12' height='6' fill='blue'/></svg>".encodeToByteArray()
-        val result = checkNotNull(renderSvgImage(bytes, 4096, 64, 12))
+        val result = checkNotNull(renderSvgImage(
+            bytes,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 64; maxRasterSide = 12 },
+        ))
         val bitmap = result.bitmap.asAndroidBitmap()
         try {
             assertEquals(24, result.width)
@@ -321,9 +332,11 @@ class SvgRendererTest {
     @Test
     fun singleIntrinsicDimensionUsesTheViewBoxRatio() {
         val viewBox = "viewBox=\"0 0 40 20\""
+        val parseOptions = SvgParseOptions { maxBytes = 4096; input = SvgInput.Readme }
+        val renderOptions = SvgRenderOptions { maxLayoutSide = 512; maxRasterSide = 256 }
         fun checkSize(attributes: String, width: Int, height: Int) {
             val svg = """<svg $attributes><rect width="100%" height="100%" fill="blue"/></svg>"""
-            val result = checkNotNull(renderSvgImage(svg.encodeToByteArray(), 4096, 512, 256, SvgInput.Readme))
+            val result = checkNotNull(renderSvgImage(svg.encodeToByteArray(), parseOptions, renderOptions))
             val bitmap = result.bitmap.asAndroidBitmap()
             try {
                 assertEquals(width, result.width)
@@ -338,7 +351,7 @@ class SvgRendererTest {
         checkSize("width=\"80\"", 80, 80)
         for (malformed in listOf("0 0 40", "0 0 -40 20")) {
             val svg = """<svg width="80" height="40" viewBox="$malformed"><rect width="80" height="40"/></svg>"""
-            assertNull(renderSvgImage(svg.encodeToByteArray(), 4096, 512, 256, SvgInput.Readme))
+            assertNull(renderSvgImage(svg.encodeToByteArray(), parseOptions, renderOptions))
         }
     }
 
@@ -354,7 +367,11 @@ class SvgRendererTest {
             }
             append("</svg>")
         }
-        val bitmap = checkNotNull(renderSvgImage(svg.encodeToByteArray(), 65_536, 8192, 1536, SvgInput.Readme)).bitmap.asAndroidBitmap()
+        val bitmap = checkNotNull(renderSvgImage(
+            svg.encodeToByteArray(),
+            SvgParseOptions { maxBytes = 65_536; input = SvgInput.Readme },
+            SvgRenderOptions { maxLayoutSide = 8192; maxRasterSide = 1536 },
+        )).bitmap.asAndroidBitmap()
         try {
             assertEquals(Color.argb(128, 0, 0, 255), bitmap.at(23 * 16 + 1, 26))
             assertEquals(Color.argb(128, 255, 0, 0), bitmap.at(23 * 16 + 7, 27))
@@ -471,7 +488,8 @@ class SvgRendererTest {
         fun badge(length: String) = checkNotNull(renderSvgImage(
             """<svg width="180" height="48"><text x="8" y="35" direction="rtl" text-anchor="end" font-size="30" $length>$arabic</text>
                 <text x="125" y="35" font-size="28">&#x1F600;</text></svg>""".encodeToByteArray(),
-            4096, 512, 512, SvgInput.Readme,
+            SvgParseOptions { maxBytes = 4096; input = SvgInput.Readme },
+            SvgRenderOptions { maxLayoutSide = 512; maxRasterSide = 512 },
         )).bitmap.asAndroidBitmap()
         val naturalBadge = badge("")
         val spacedBadge = badge("textLength=\"$natural\"")
@@ -503,7 +521,8 @@ class SvgRendererTest {
     fun contextualGlyphClipUsesTheSameCoverageAsPaintedText() {
         fun raster(body: String) = checkNotNull(renderSvgImage(
             """<svg width="128" height="64">$body</svg>""".encodeToByteArray(),
-            8192, 512, 256, SvgInput.Readme,
+            SvgParseOptions { maxBytes = 8192; input = SvgInput.Readme },
+            SvgRenderOptions { maxLayoutSide = 512; maxRasterSide = 256 },
         )).bitmap.asAndroidBitmap()
         val letters = """x="6" y="43" direction="rtl" text-anchor="end" font-size="30" textLength="80" """
         val reference = raster("""<text $letters>السلام</text>""")
@@ -630,10 +649,14 @@ class SvgRendererTest {
 
     private fun decode(body: String, input: SvgInput = SvgInput.Static): SvgImageRaster? = renderSvgImage(
         """<svg xmlns="http://www.w3.org/2000/svg" width="64" height="40">$body</svg>""".encodeToByteArray(),
-        maxBytes = 65_536,
-        maxSide = 512,
-        rasterSide = 128,
-        input = input,
+        SvgParseOptions {
+            this.input = input
+            maxBytes = 65_536
+        },
+        SvgRenderOptions {
+            maxLayoutSide = 512
+            maxRasterSide = 128
+        },
     )
 
     @Test
@@ -805,8 +828,14 @@ class SvgRendererTest {
                 <text x="12" y="2" font-size="16" font-family="Alias" writing-mode="vertical-rl" text-orientation="upright">H</text>
             </svg>
         """.trimIndent().encodeToByteArray()
-        fun draw(bytes: ByteArray) = requireNotNull(renderSvgImage(text, 4096, 24, 24,
-            SvgRenderOptions(fontResolver = SvgFontResolver { _, _, _ -> bytes }),
+        fun draw(bytes: ByteArray) = requireNotNull(renderSvgImage(
+            text,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions {
+                maxLayoutSide = 24
+                maxRasterSide = 24
+                fontResolver = SvgFontResolver { _, _, _ -> bytes }
+            },
         )).bitmap.asAndroidBitmap()
         val original = draw(face)
         val changed = draw(altered)

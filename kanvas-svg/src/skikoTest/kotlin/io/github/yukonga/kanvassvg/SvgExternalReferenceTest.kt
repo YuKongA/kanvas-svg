@@ -29,16 +29,28 @@ class SvgExternalReferenceTest {
             <use href="icons.svg#pair" x="16" width="16" height="8" fill="red"/>
         """)
         val calls = mutableListOf<String>()
-        val pixels = assertNotNull(renderSvgImage(source, 4096, 32, 32) {
-            calls.add(it)
-            SvgImageResource(SVG_MIME_TYPE, sprite)
-        }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            source,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions {
+                maxLayoutSide = 32
+                maxRasterSide = 32
+                imageResolver = SvgImageResolver {
+                    calls.add(it)
+                    SvgImageResource(SVG_MIME_TYPE, sprite)
+                }
+            },
+        )).bitmap.toPixelMap()
         assertEquals(listOf("icons.svg"), calls)
         assertEquals(Color.Green, pixels[4, 4])
         assertEquals(Color.Blue, pixels[12, 4])
         assertEquals(Color.Green, pixels[20, 4])
         assertEquals(Color.Red, pixels[28, 4])
-        assertNull(renderSvgImage(svg("""<use href="icons.svg#pair"/>"""), 4096, 32, 32, SvgInput.Readme))
+        assertNull(renderSvgImage(
+            svg("""<use href="icons.svg#pair"/>"""),
+            SvgParseOptions { input = SvgInput.Readme; maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 32 },
+        ))
     }
 
     @Test
@@ -61,9 +73,17 @@ class SvgExternalReferenceTest {
             <rect x="16" width="8" height="8" fill="blue" clip-path="url(asset.svg#clip)" filter="url(asset.svg#effect)"/>
             <rect x="24" width="8" height="8" fill="lime" mask="url(asset.svg#mask)"/>
         """)
-        val pixels = assertNotNull(renderSvgImage(source, 4096, 32, 32) {
-            if (it == "asset.svg") SvgImageResource(SVG_MIME_TYPE, assets) else null
-        }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            source,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions {
+                maxLayoutSide = 32
+                maxRasterSide = 32
+                imageResolver = SvgImageResolver {
+                    if (it == "asset.svg") SvgImageResource(SVG_MIME_TYPE, assets) else null
+                }
+            },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Green, pixels[4, 4])
         assertEquals(Color.Blue, pixels[12, 4])
         assertEquals(Color.Red, pixels[18, 4])
@@ -87,14 +107,22 @@ class SvgExternalReferenceTest {
             <rect x="16" width="8" height="8" fill="url('broken(1).svg#gradient') lime"/>
             <rect x="24" width="8" height="8" fill="url(sprite.svg#unknown) blue"/>
         """)
-        val pixels = assertNotNull(renderSvgImage(source, 4096, 32, 32) {
-            calls.add(it)
-            when (it) {
-                "sprite.svg" -> SvgImageResource(SVG_MIME_TYPE, assets)
-                "broken(1).svg" -> SvgImageResource(SVG_MIME_TYPE, "<invalid>".encodeToByteArray())
-                else -> null
-            }
-        }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            source,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions {
+                maxLayoutSide = 32
+                maxRasterSide = 32
+                imageResolver = SvgImageResolver {
+                    calls.add(it)
+                    when (it) {
+                        "sprite.svg" -> SvgImageResource(SVG_MIME_TYPE, assets)
+                        "broken(1).svg" -> SvgImageResource(SVG_MIME_TYPE, "<invalid>".encodeToByteArray())
+                        else -> null
+                    }
+                }
+            },
+        )).bitmap.toPixelMap()
         assertEquals(listOf("sprite.svg", "other.svg", "picture.png", "broken(1).svg"), calls)
         assertEquals(Color.Transparent, pixels[4, 4])
         assertEquals(Color.Blue, pixels[12, 4])
@@ -109,7 +137,11 @@ class SvgExternalReferenceTest {
             <use href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%3E%3Crect%20id='a'%20width='8'%20height='8'%20fill='red'/%3E%3C/svg%3E#a"/>
             <rect x="8" width="8" height="8" fill="url(no.svg#ink) rgb(0 255 0)"/>
         """)
-        val pixels = assertNotNull(renderSvgImage(source, 4096, 32, 32)).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            source,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 32; maxRasterSide = 32 },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Blue, pixels[4, 4])
         assertEquals(Color.Green, pixels[12, 4])
     }

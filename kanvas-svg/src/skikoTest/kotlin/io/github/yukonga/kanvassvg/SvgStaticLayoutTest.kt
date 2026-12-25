@@ -11,7 +11,8 @@ import kotlin.test.assertNull
 class SvgStaticLayoutTest {
     private fun pixels(body: String) = assertNotNull(renderSvgImage(
         """<svg xmlns="http://www.w3.org/2000/svg" width="40" height="16">$body</svg>""".encodeToByteArray(),
-        4096, 64, 40,
+        SvgParseOptions { maxBytes = 4096 },
+        SvgRenderOptions { maxLayoutSide = 64; maxRasterSide = 40 },
     )).bitmap.toPixelMap()
 
     @Test
@@ -66,11 +67,15 @@ class SvgStaticLayoutTest {
         assertEquals(Color.Yellow, image[28, 3])
         assertEquals(Color.Transparent, image[24, 7])
 
-        val root = assertNotNull(renderSvgImage("""
-            <svg xmlns="http://www.w3.org/2000/svg" width="40" height="16" viewBox="4 8 20 8">
-                <g transform="translate(9 1)"><rect width="4" height="4" fill="red" transform="ref(svg, 6, 10)"/></g>
-            </svg>
-        """.trimIndent().encodeToByteArray(), 4096, 64, 40)).bitmap.toPixelMap()
+        val root = assertNotNull(renderSvgImage(
+            """
+                <svg xmlns="http://www.w3.org/2000/svg" width="40" height="16" viewBox="4 8 20 8">
+                    <g transform="translate(9 1)"><rect width="4" height="4" fill="red" transform="ref(svg, 6, 10)"/></g>
+                </svg>
+            """.trimIndent().encodeToByteArray(),
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 64; maxRasterSide = 40 },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Red, root[5, 5])
         assertEquals(Color.Transparent, root[3, 5])
         assertEquals(Color.Transparent, root[12, 5])
@@ -80,7 +85,11 @@ class SvgStaticLayoutTest {
     fun constrainedTransformsRejectIncompleteOrCombinedReferences() = svgRasterTest {
         for (value in listOf("ref(svg, 1)", "ref(svg, 1-2)", "ref(svg, 1px, 2)", "ref(svg) translate(2)")) {
             val svg = """<svg xmlns="http://www.w3.org/2000/svg" width="40" height="16"><rect width="4" height="4" transform="$value"/></svg>"""
-            assertNull(renderSvgImage(svg.encodeToByteArray(), 4096, 64, 40), value)
+            assertNull(renderSvgImage(
+                svg.encodeToByteArray(),
+                SvgParseOptions { maxBytes = 4096 },
+                SvgRenderOptions { maxLayoutSide = 64; maxRasterSide = 40 },
+            ), value)
         }
     }
 
@@ -187,7 +196,11 @@ class SvgStaticLayoutTest {
                 <rect width="16" height="16" fill="lime" filter="url(#b)"/>
             </svg>
         """.trimIndent().encodeToByteArray()
-        val rendered = assertNotNull(renderSvgImage(svg, 4096, maxSide = 64, rasterSide = Int.MAX_VALUE))
+        val rendered = assertNotNull(renderSvgImage(
+            svg,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 64; maxRasterSide = Int.MAX_VALUE },
+        ))
         assertEquals(Color.Green, rendered.bitmap.toPixelMap()[8, 8])
     }
 
@@ -195,14 +208,16 @@ class SvgStaticLayoutTest {
     fun missingViewBoxSingleDimensionUsesDefault300x150Fallback() = svgRasterTest {
         val wide = assertNotNull(renderSvgImage(
             """<svg xmlns="http://www.w3.org/2000/svg" width="200"><rect width="200" height="150" fill="lime"/></svg>""".encodeToByteArray(),
-            4096, maxSide = 400, rasterSide = 200,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 400; maxRasterSide = 200 },
         ))
         assertEquals(200, wide.width)
         assertEquals(150, wide.height)
 
         val tall = assertNotNull(renderSvgImage(
             """<svg xmlns="http://www.w3.org/2000/svg" height="100"><rect width="300" height="100" fill="lime"/></svg>""".encodeToByteArray(),
-            4096, maxSide = 400, rasterSide = 300,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 400; maxRasterSide = 300 },
         ))
         assertEquals(300, tall.width)
         assertEquals(100, tall.height)
@@ -210,13 +225,17 @@ class SvgStaticLayoutTest {
 
     @Test
     fun remResolvesAgainstRootFontSizeInsteadOfCurrentFontSize() = svgRasterTest {
-        val image = assertNotNull(renderSvgImage("""
-            <svg xmlns="http://www.w3.org/2000/svg" width="40" height="16" font-size="10">
-                <g font-size="20">
-                    <rect width="1.5rem" height="16" fill="lime"/>
-                </g>
-            </svg>
-        """.trimIndent().encodeToByteArray(), 4096, 64, 40)).bitmap.toPixelMap()
+        val image = assertNotNull(renderSvgImage(
+            """
+                <svg xmlns="http://www.w3.org/2000/svg" width="40" height="16" font-size="10">
+                    <g font-size="20">
+                        <rect width="1.5rem" height="16" fill="lime"/>
+                    </g>
+                </svg>
+            """.trimIndent().encodeToByteArray(),
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 64; maxRasterSide = 40 },
+        )).bitmap.toPixelMap()
         assertEquals(Color.Green, image[12, 8])
         assertEquals(Color.Transparent, image[20, 8])
     }

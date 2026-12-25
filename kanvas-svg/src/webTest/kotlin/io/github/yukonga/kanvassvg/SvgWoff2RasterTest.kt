@@ -27,14 +27,22 @@ class SvgWoff2RasterTest {
         """.trimIndent().encodeToByteArray()
         val font = Base64.decode(squarePeriodWoff2)
         val calls = mutableListOf<String>()
-        val pixels = assertNotNull(renderSvgImage(bytes, 4096, 40, 40) { href ->
-            calls.add(href)
-            when (href) {
-                "broken.woff2" -> SvgImageResource("font/woff2", font.copyOf(49))
-                "square.woff2" -> SvgImageResource("font/woff2", font)
-                else -> null
-            }
-        }).bitmap.toPixelMap()
+        val pixels = assertNotNull(renderSvgImage(
+            bytes,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions {
+                maxLayoutSide = 40
+                maxRasterSide = 40
+                imageResolver = SvgImageResolver { href ->
+                    calls.add(href)
+                    when (href) {
+                        "broken.woff2" -> SvgImageResource("font/woff2", font.copyOf(49))
+                        "square.woff2" -> SvgImageResource("font/woff2", font)
+                        else -> null
+                    }
+                }
+            },
+        )).bitmap.toPixelMap()
         assertEquals(listOf("broken.woff2", "square.woff2"), calls)
         assertEquals(Color.Black, pixels[8, 12])
         assertEquals(Color.Black, pixels[26, 12])

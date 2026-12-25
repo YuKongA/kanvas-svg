@@ -80,6 +80,7 @@ class SvgStaticEdgeRasterTest {
 
     private fun render(body: String) = assertNotNull(renderSvgImage(
         "<svg xmlns='http://www.w3.org/2000/svg' width='48' height='40'>$body</svg>".encodeToByteArray(),
-        maxBytes = 4096, maxSide = 48, rasterSide = 48,
+        SvgParseOptions { maxBytes = 4096 },
+        SvgRenderOptions { maxLayoutSide = 48; maxRasterSide = 48 },
     )).bitmap.toPixelMap()
 }

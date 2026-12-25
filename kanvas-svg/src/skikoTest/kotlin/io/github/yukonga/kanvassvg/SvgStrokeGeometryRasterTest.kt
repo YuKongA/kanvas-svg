@@ -9,7 +9,8 @@ import kotlin.test.assertTrue
 class SvgStrokeGeometryRasterTest {
     private fun pixels(content: String) = assertNotNull(renderSvgImage(
         """<svg width="96" height="96"><g fill="none" stroke="blue">$content</g></svg>""".encodeToByteArray(),
-        maxBytes = 8192, maxSide = 96, rasterSide = 96,
+        SvgParseOptions { maxBytes = 8192 },
+        SvgRenderOptions { maxLayoutSide = 96; maxRasterSide = 96 },
     )).bitmap.toPixelMap()
 
     @Test

@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
@@ -15,7 +16,11 @@ class SvgCssConditionsTest {
             <rect width="50%" height="100%" fill="red"/>
         </svg>""".encodeToByteArray()
         for ((width, color) in listOf(24 to Color.Red, 40 to Color.Blue)) {
-            val result = assertNotNull(renderSvgImage(document, 4096, 64, 12, width, 16))
+            val result = assertNotNull(renderSvgImage(
+                document,
+                SvgParseOptions { maxBytes = 4096 },
+                SvgRenderOptions { maxLayoutSide = 64; maxRasterSide = 12; viewport = SvgSize(width, 16) },
+            ))
             assertEquals(width, result.width)
             assertEquals(16, result.height)
             assertEquals(12, result.bitmap.width)
@@ -23,8 +28,18 @@ class SvgCssConditionsTest {
             assertEquals(color, pixels[4, 2])
             assertEquals(Color.Transparent, pixels[8, 2])
         }
-        assertNull(renderSvgImage(document, 4096, 64, 12, 0, 16))
-        assertNull(renderSvgImage(document, 4096, 64, 12, 24, 65))
+        assertFailsWith<IllegalArgumentException> {
+            renderSvgImage(
+                document,
+                SvgParseOptions { maxBytes = 4096 },
+                SvgRenderOptions { maxLayoutSide = 64; maxRasterSide = 12; viewport = SvgSize(0, 16) },
+            )
+        }
+        assertNull(renderSvgImage(
+            document,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 64; maxRasterSide = 12; viewport = SvgSize(24, 65) },
+        ))
     }
     @Test
     fun colorSchemeWorksWithStyleMediaFragmentsAndResolvedImages() = svgRasterTest {
@@ -40,9 +55,21 @@ class SvgCssConditionsTest {
             <style>@media (prefers-color-scheme: dark) { rect { fill: red } }</style>
             <rect width="16" height="8"/>
         """, width = 16))
-        val light = assertNotNull(renderSvgImage(document, 4096, 100, 24, fragment = "front"))
-        val dark = assertNotNull(renderSvgImage(document, 4096, 100, 24, darkMode = true, fragment = "front",
-            imageResolver = SvgImageResolver { if (it == "tile.svg") tile else null },
+        val light = assertNotNull(renderSvgImage(
+            document,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 100; maxRasterSide = 24; fragment = "front" },
+        ))
+        val dark = assertNotNull(renderSvgImage(
+            document,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions {
+                maxLayoutSide = 100
+                maxRasterSide = 24
+                darkMode = true
+                fragment = "front"
+                imageResolver = SvgImageResolver { if (it == "tile.svg") tile else null }
+            },
         ))
         assertEquals(Color.Blue, light.bitmap.toPixelMap()[4, 4])
         val pixels = dark.bitmap.toPixelMap()
@@ -86,7 +113,11 @@ class SvgCssConditionsTest {
             </style>
             <rect width="8" height="8"/>
         """)
-        val raster = assertNotNull(renderSvgImage(bytes, 4096, 100, 8, darkMode = true))
+        val raster = assertNotNull(renderSvgImage(
+            bytes,
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 100; maxRasterSide = 8; darkMode = true },
+        ))
         assertEquals(8, raster.width)
         assertEquals(Color.Green, raster.bitmap.toPixelMap()[4, 4])
     }
@@ -173,7 +204,11 @@ class SvgCssConditionsTest {
     }
 
     private fun render(body: String, width: Int = 24, height: Int = 8, extra: String = "") =
-        assertNotNull(renderSvgImage(svg(body, width, height, extra), 4096, 100, 24)).bitmap.toPixelMap()
+        assertNotNull(renderSvgImage(
+            svg(body, width, height, extra),
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions { maxLayoutSide = 100; maxRasterSide = 24 },
+        )).bitmap.toPixelMap()
 
     private fun svg(body: String, width: Int = 24, height: Int = 8, extra: String = "") =
         "<svg xmlns='http://www.w3.org/2000/svg' width='$width' height='$height' $extra>$body</svg>".encodeToByteArray()
