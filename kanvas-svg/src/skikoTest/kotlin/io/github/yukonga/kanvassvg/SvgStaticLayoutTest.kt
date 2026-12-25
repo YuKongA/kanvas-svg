@@ -178,4 +178,99 @@ class SvgStaticLayoutTest {
         assertEquals(Color.Green, image[8, 8])
         assertEquals(Color.Transparent, image[28, 8])
     }
+
+    @Test
+    fun largeRasterSideDoesNotOverflowPixelBudget() = svgRasterTest {
+        val svg = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+                <defs><filter id="b"><feGaussianBlur stdDeviation="0"/></filter></defs>
+                <rect width="16" height="16" fill="lime" filter="url(#b)"/>
+            </svg>
+        """.trimIndent().encodeToByteArray()
+        val rendered = assertNotNull(renderSvgImage(svg, 4096, maxSide = 64, rasterSide = Int.MAX_VALUE))
+        assertEquals(Color.Green, rendered.bitmap.toPixelMap()[8, 8])
+    }
+
+    @Test
+    fun missingViewBoxSingleDimensionUsesDefault300x150Fallback() = svgRasterTest {
+        val wide = assertNotNull(renderSvgImage(
+            """<svg xmlns="http://www.w3.org/2000/svg" width="200"><rect width="200" height="150" fill="lime"/></svg>""".encodeToByteArray(),
+            4096, maxSide = 400, rasterSide = 200,
+        ))
+        assertEquals(200, wide.width)
+        assertEquals(150, wide.height)
+
+        val tall = assertNotNull(renderSvgImage(
+            """<svg xmlns="http://www.w3.org/2000/svg" height="100"><rect width="300" height="100" fill="lime"/></svg>""".encodeToByteArray(),
+            4096, maxSide = 400, rasterSide = 300,
+        ))
+        assertEquals(300, tall.width)
+        assertEquals(100, tall.height)
+    }
+
+    @Test
+    fun remResolvesAgainstRootFontSizeInsteadOfCurrentFontSize() = svgRasterTest {
+        val image = assertNotNull(renderSvgImage("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="40" height="16" font-size="10">
+                <g font-size="20">
+                    <rect width="1.5rem" height="16" fill="lime"/>
+                </g>
+            </svg>
+        """.trimIndent().encodeToByteArray(), 4096, 64, 40)).bitmap.toPixelMap()
+        assertEquals(Color.Green, image[12, 8])
+        assertEquals(Color.Transparent, image[20, 8])
+    }
+
+    @Test
+    fun clipPathIgnoresOwnDisplayNoneAndAppliesObjectBoundingBoxBeforeNestedClip() = svgRasterTest {
+        val image = pixels("""
+            <defs>
+                <clipPath id="outer"><rect x="10" y="0" width="10" height="16"/></clipPath>
+                <clipPath id="hidden" display="none"><rect x="0" y="0" width="8" height="16"/></clipPath>
+                <clipPath id="nested" clipPathUnits="objectBoundingBox" clip-path="url(#outer)">
+                    <rect x="0" y="0" width="1" height="1"/>
+                </clipPath>
+            </defs>
+            <rect width="16" height="16" fill="lime" clip-path="url(#hidden)"/>
+            <rect x="8" width="16" height="16" fill="blue" clip-path="url(#nested)"/>
+        """)
+        assertEquals(Color.Green, image[4, 8])
+        assertEquals(Color.Transparent, image[9, 8])
+        assertEquals(Color.Blue, image[14, 8])
+        assertEquals(Color.Transparent, image[22, 8])
+    }
+
+    @Test
+    fun markerRefKeywordsUseViewBoxOriginAndNegativeMarkerSizeFallsBackToThree() = svgRasterTest {
+        val image = pixels("""
+            <defs>
+                <marker id="dot" viewBox="-10 -10 20 20" refX="center" refY="center"
+                        markerUnits="userSpaceOnUse" markerWidth="-4" markerHeight="-4">
+                    <rect x="-10" y="-10" width="20" height="20" fill="lime"/>
+                </marker>
+            </defs>
+            <path d="M10 8 H20" stroke="none" marker-start="url(#dot)"/>
+        """)
+        assertEquals(Color.Green, image[10, 8])
+        assertEquals(Color.Transparent, image[6, 8])
+    }
+
+    @Test
+    fun spotLightNegativeExponentAndZeroDivisorConvolveDoNotCrash() = svgRasterTest {
+        val image = pixels("""
+            <defs>
+                <filter id="spot">
+                    <feSpecularLighting specularExponent="100" lighting-color="white">
+                        <feSpotLight x="0" y="0" z="5" pointsAtX="20" pointsAtY="8" pointsAtZ="0" specularExponent="-10000"/>
+                    </feSpecularLighting>
+                </filter>
+                <filter id="conv">
+                    <feConvolveMatrix order="1" kernelMatrix="1" divisor="0"/>
+                </filter>
+            </defs>
+            <rect width="16" height="16" fill="red" filter="url(#spot)"/>
+            <rect x="20" width="16" height="16" fill="lime" filter="url(#conv)"/>
+        """)
+        assertEquals(Color.Green, image[28, 8])
+    }
 }

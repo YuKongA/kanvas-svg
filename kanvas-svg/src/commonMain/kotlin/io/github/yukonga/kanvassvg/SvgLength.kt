@@ -45,7 +45,8 @@ private fun resolveLength(
 ): Float? = when (unit.lowercase()) {
     "", "px" -> number
     "%" -> (number.toDouble() * relative / 100.0).toFloat()
-    "em", "rem" -> number * fontSize
+    "em" -> number * fontSize
+    "rem" -> number * (viewport?.rootFontSize ?: fontSize)
     "ex", "ch" -> number * fontSize * 0.5f
     // The raster has no expanding browser chrome, so small, large and dynamic sizes coincide.
     "vw", "svw", "lvw", "dvw" -> number / 100f * (viewport?.cssWidth ?: Float.NaN)
@@ -75,8 +76,8 @@ internal fun svgNumberMath(source: String): Double? =
     parseLengthMath(source, Float.NaN, Float.NaN, null, 1.0)
         ?.takeIf { it.lengthPower == 0 && it.value.isFinite() }?.value
 
-internal fun svgMathLineHeight(source: String, fontSize: Float): String? {
-    val result = parseLengthMath(source, fontSize, fontSize, null, 1.0) ?: return null
+internal fun svgMathLineHeight(source: String, fontSize: Float, viewport: SvgViewport? = null): String? {
+    val result = parseLengthMath(source, fontSize, fontSize, viewport, 1.0) ?: return null
     val value = result.value.toFloat().takeIf(Float::isFinite)?.coerceAtLeast(0f) ?: return null
     return if (result.lengthPower == 0) value.toString() else "${value}px"
 }

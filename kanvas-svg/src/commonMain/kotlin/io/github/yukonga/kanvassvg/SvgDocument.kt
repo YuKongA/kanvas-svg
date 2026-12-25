@@ -94,12 +94,13 @@ internal class SvgNode(
 internal data class SvgViewport(
     val width: Float, val height: Float, val left: Float = 0f, val top: Float = 0f,
     val cssWidth: Float = width, val cssHeight: Float = height,
+    val rootFontSize: Float = 16f,
 ) {
     val diagonal: Float get() = kotlin.math.hypot(width, height) * 0.70710677f
 
     fun userCoordinates(width: Float, height: Float, left: Float = 0f, top: Float = 0f): SvgViewport =
         if (width == this.width && height == this.height && left == this.left && top == this.top) this
-        else SvgViewport(width, height, left, top, cssWidth, cssHeight)
+        else SvgViewport(width, height, left, top, cssWidth, cssHeight, rootFontSize)
 }
 
 /** Selects the SVG features accepted by the parser. */
@@ -227,7 +228,7 @@ private fun parseSvg(parser: SvgXmlReader, input: SvgInput, declaredIdAttributes
             ) rawValue else rawValue.trim()
             val embeddedImage = if (xhtml) name == "img" && attr == "src"
                 else (name == "image" || name == "feImage") && attr == "href"
-            val embedded = !readme && (embeddedImage && value.startsWith("data:image/") ||
+            val embedded = !readme && (embeddedImage && value.startsWith("data:image/", ignoreCase = true) ||
                 name == "color-profile" && attr == "href" && value.startsWith("data:", ignoreCase = true))
             require((embedded || value.length <= 65_536) && !attr.startsWith("on", ignoreCase = true))
             if (!readme && (namespace.isNotEmpty() || rawValue != value)) preserveOriginalAttributes = true
@@ -327,7 +328,7 @@ private fun parseSvg(parser: SvgXmlReader, input: SvgInput, declaredIdAttributes
                 root = element()
             }
             SvgXmlToken.Done -> break
-            SvgXmlToken.Doctype -> require(!readme && root == null && '[' !in parser.text.orEmpty())
+            SvgXmlToken.Doctype -> require(!readme && root == null && !hasUnquotedBracket(parser.text))
             SvgXmlToken.Instruction -> {
                 require(!readme)
                 if (root == null && (styleSheetLinks?.size ?: 0) < MAX_SVG_STYLESHEET_LINKS) {
@@ -344,6 +345,20 @@ private fun parseSvg(parser: SvgXmlReader, input: SvgInput, declaredIdAttributes
     ).also {
         if (readme) validateReadmeReferences(it, references)
     }
+}
+
+private fun hasUnquotedBracket(text: String?): Boolean {
+    if (text == null) return false
+    var quote: Char? = null
+    for (char in text) {
+        when {
+            char == quote -> quote = null
+            quote != null -> Unit
+            char == '\'' || char == '"' -> quote = char
+            char == '[' -> return true
+        }
+    }
+    return false
 }
 
 private val textContainers = setOf("text", "textArea", "tspan", "textPath", "tref", "altGlyph", "a", "style", "title", "desc")

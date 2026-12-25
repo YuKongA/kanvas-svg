@@ -1849,7 +1849,7 @@ internal class SvgForeignContent(
         val extra = (available - widthLimit).coerceAtLeast(0f)
         val marginLeft = margins.left + if (autoLeft && autoRight) extra * 0.5f else if (autoLeft) extra else 0f
         val x = when {
-            absolute && left != null -> area.x + left + margins.left
+            absolute && left != null -> area.x + left + if (right != null) marginLeft else margins.left
             absolute && right != null -> area.x + area.width - right - widthLimit - horizontal - margins.right
             position == "relative" -> flowX + marginLeft + (left ?: -(right ?: 0f))
             else -> flowX + marginLeft

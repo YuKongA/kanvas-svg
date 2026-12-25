@@ -215,7 +215,8 @@ internal actual fun decodeSvgRaster(
             val size = codec.size
             if (size.x <= 0 || size.y <= 0) return null
             var sample = 1
-            while (maxOf(size.x, size.y) / sample > rasterSide) sample *= 2
+            val longestSide = maxOf(size.x, size.y)
+            while (sampledSize(longestSide, sample) > rasterSide) sample *= 2
             val width = sampledSize(size.x, sample)
             val height = sampledSize(size.y, sample)
             if (expected == EncodedImageFormat.PNG && sample > 1 && size.x.toLong() * size.y > 16_777_216L) {

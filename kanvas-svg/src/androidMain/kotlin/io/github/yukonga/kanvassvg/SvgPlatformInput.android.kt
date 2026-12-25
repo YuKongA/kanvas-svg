@@ -43,7 +43,11 @@ private class AndroidSvgXmlReader(private val parser: XmlPullParser) : SvgXmlRea
     override fun next(): SvgXmlToken = when (parser.nextToken()) {
         XmlPullParser.START_TAG -> SvgXmlToken.Start
         XmlPullParser.END_TAG -> SvgXmlToken.End
-        XmlPullParser.TEXT, XmlPullParser.CDSECT, XmlPullParser.ENTITY_REF, XmlPullParser.IGNORABLE_WHITESPACE -> SvgXmlToken.Text
+        XmlPullParser.TEXT, XmlPullParser.CDSECT, XmlPullParser.IGNORABLE_WHITESPACE -> SvgXmlToken.Text
+        XmlPullParser.ENTITY_REF -> {
+            require(parser.text != null) { "Unknown SVG XML entity" }
+            SvgXmlToken.Text
+        }
         XmlPullParser.DOCDECL -> SvgXmlToken.Doctype
         XmlPullParser.PROCESSING_INSTRUCTION -> SvgXmlToken.Instruction
         XmlPullParser.END_DOCUMENT -> SvgXmlToken.Done

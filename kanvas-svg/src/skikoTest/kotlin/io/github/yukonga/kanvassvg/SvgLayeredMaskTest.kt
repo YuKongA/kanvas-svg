@@ -308,6 +308,17 @@ class SvgLayeredMaskTest {
         kotlin.test.assertTrue(pixels[23, 6].alpha < 0.1f)
     }
 
+    @Test
+    fun radialGradientMaskHandlesNegativeStopsWithoutCorruptingCenter() = svgRasterTest {
+        val pixels = render("""
+            <rect width="24" height="12" fill="red"
+                  style="mask-image: radial-gradient(circle at 12px 6px, white -6px, transparent 6px)"/>
+        """)
+        val centerAlpha = pixels[12, 6].alpha
+        kotlin.test.assertTrue(centerAlpha in 0.40f..0.60f, "Expected ~0.5 center alpha, got $centerAlpha")
+        kotlin.test.assertTrue(pixels[22, 6].alpha < 0.05f)
+    }
+
     private fun svg(body: String) = "<svg width='24' height='12' xmlns='http://www.w3.org/2000/svg'>$body</svg>".encodeToByteArray()
     private fun render(body: String): PixelMap = assertNotNull(renderSvgImage(svg(body), 4096, 32, 24)).bitmap.toPixelMap()
 }

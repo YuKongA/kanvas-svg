@@ -133,7 +133,11 @@ private const val SVG_MAX_ICC_PROFILES = 64
 private class SvgBudget(rasterSide: Int, maxBytes: Int) {
     var remaining = SVG_MAX_WORK
     var effectDepth = 0
-    var remainingPixels = rasterSide.toLong() * rasterSide * 12
+    var remainingPixels = rasterSide.toLong().let { side ->
+        if (side <= 0L) 0L
+        else if (side > Long.MAX_VALUE / side / 12L) Long.MAX_VALUE
+        else side * side * 12L
+    }
     var remainingResourceBytes = maxBytes
     var remainingSvgXmlBytes = maxBytes
     var remainingInflatedPngBytes = 512 * 1024 * 1024
@@ -231,14 +235,16 @@ private class SvgRenderer(
         }
         canvas.getMatrix(rootRasterMatrix)
         val root = document.root
-        val background = bitmap?.takeIf { definition(root)["enable-background"] == "new" }
+        val rootStyle = definition(root)
+        val rootViewport = viewport.copy(rootFontSize = rootStyle.rootFontSize)
+        val background = bitmap?.takeIf { rootStyle["enable-background"] == "new" }
         rootViewportRect = RectF(0f, 0f, viewport.width, viewport.height)
         imageViewBox = if (imageDepth > 0 && view?.box == null && readViewBox(root["viewBox"]) == null) {
-            synthesizedImageViewBox(root, viewport)
+            synthesizedImageViewBox(root, rootViewport)
         } else null
         stretchImageViewBox = stretchImage || imageViewBox != null
         constrainedRootMatrix = null
-        draw(root, SvgDrawing(canvas, viewport, background = background, target = bitmap), null, rootViewportRect)
+        draw(root, SvgDrawing(canvas, rootViewport, background = background, target = bitmap), null, rootViewportRect)
     }
 
     private fun applyTransformReference(drawing: SvgDrawing, offset: SvgPoint): Boolean {
@@ -270,15 +276,18 @@ private class SvgRenderer(
         val box = (view?.box ?: parsedBox)?.takeUnless(RectF::isEmpty)
         val width = imageDimension(style, "width", Float.NaN)
         val height = imageDimension(style, "height", Float.NaN)
-        val ratio = box?.let { it.width() / it.height() } ?: 1f
+        val ratio = box?.let { it.width() / it.height() }
         return SvgViewport(
-            width ?: height?.times(ratio) ?: box?.width() ?: 300f,
-            height ?: width?.div(ratio) ?: box?.height() ?: 150f,
+            width ?: height?.let { if (ratio != null) it * ratio else null } ?: box?.width() ?: 300f,
+            height ?: width?.let { if (ratio != null) it / ratio else null } ?: box?.height() ?: 150f,
         )
     }
 
     fun documentRootViewport(viewport: SvgViewport): SvgViewport {
-        val style = definition(document.root)
+        val node = document.root
+        val viewBox = node["viewBox"]
+        require(input != SvgInput.Readme || viewBox == null || readViewBox(viewBox) != null) { "Invalid SVG root viewBox" }
+        val style = definition(node)
         val width = imageDimension(style, "width", viewport.width, viewport) ?: viewport.width
         val height = imageDimension(style, "height", viewport.height, viewport) ?: viewport.height
         return viewport.userCoordinates(width, height)
@@ -507,7 +516,7 @@ private class SvgRenderer(
                     useTranslation(null, node, style, drawing.viewport)?.let(canvas::concat)
                 } else {
                     drawingTransform(node, style, drawing.viewport) { stroked ->
-                        if (stroked && shape != null) strokeReferenceBounds(shape, style, drawing.viewport)
+                        if (stroked && shape != null) strokeReferenceBounds(shape, style, drawing.viewport, budget)
                         else if (node.name == "foreignObject") elementViewport
                         else localBounds(node, style, drawing.viewport, shape, text, elementViewport, strokeBox = stroked)
                     }?.let(canvas::concat)
@@ -771,7 +780,7 @@ private class SvgRenderer(
                 svgShape(target, viewport, value = targetStyle::get)?.let { geometry ->
                     val path = geometry.path
                     elementTransform(target, targetStyle, viewport) { stroked ->
-                        if (stroked) strokeReferenceBounds(geometry, targetStyle, viewport) else path.svgBounds()
+                        if (stroked) strokeReferenceBounds(geometry, targetStyle, viewport, budget) else path.svgBounds()
                     }?.let(path::transform)
                     SvgTextPath(path, targetStyle.authorPathLength(), geometry.singleClosedSubpath)
                 }
@@ -848,7 +857,7 @@ private class SvgRenderer(
         }
         if (shape != null) {
             if (shape.path.isEmpty) return noBounds
-            if (strokeBox) return strokeReferenceBounds(shape, style, viewport)
+            if (strokeBox) return strokeReferenceBounds(shape, style, viewport, budget)
             if (painted && markerProperties.any { paintServer(style[it], style, it)?.name == "marker" }) return null
             val bounds = shape.path.svgBounds()
             return if (painted) expandStrokeBounds(bounds, style, viewport) else bounds
@@ -1368,8 +1377,8 @@ private class SvgRenderer(
             val userUnits = target["markerUnits"] == "userSpaceOnUse"
             val stroke = if (userUnits) 1f else strokeWidth(style, drawing.viewport)
             val size = fontSize(markerStyle)
-            val width = svgLength(target["markerWidth"], drawing.viewport.width, 3f, size, drawing.viewport)
-            val height = svgLength(target["markerHeight"], drawing.viewport.height, 3f, size, drawing.viewport)
+            val width = svgGeometrySize(target["markerWidth"], drawing.viewport.width, 3f, size, drawing.viewport)
+            val height = svgGeometrySize(target["markerHeight"], drawing.viewport.height, 3f, size, drawing.viewport)
             if (stroke <= 0f || width <= 0f || height <= 0f) return null
             val viewport = RectF(0f, 0f, width, height)
             val box = readViewBox(target["viewBox"])
@@ -1497,38 +1506,43 @@ private class SvgRenderer(
     private fun clipReference(node: SvgNode, viewport: SvgViewport, bounds: RectF?): SvgClip {
         if (node["clipPathUnits"] != "objectBoundingBox") return clipGeometry(node, definition(node), viewport)
         if (bounds == null || bounds.isEmpty) return SvgClip.Outline(Path())
-        return transformClip(clipGeometry(node, definition(node), viewport.userCoordinates(1f, 1f)), boundsMatrix(bounds))
+        return clipGeometry(node, definition(node), viewport, contentBounds = bounds)
     }
 
-    private fun clipGeometry(node: SvgNode, style: SvgStyle, viewport: SvgViewport): SvgClip = visit<SvgClip>(node, linked, SvgClip.Outline(Path())) {
-        if (style["display"] == "none" || node.name == "foreignObject") return@visit SvgClip.Outline(Path())
+    private fun clipGeometry(node: SvgNode, style: SvgStyle, viewport: SvgViewport, contentBounds: RectF? = null): SvgClip =
+        visit<SvgClip>(node, linked, SvgClip.Outline(Path())) {
+        if (node.name != "clipPath" && style["display"] == "none" || node.name == "foreignObject") return@visit SvgClip.Outline(Path())
         if (node.name != "clipPath" && !passesFontConditions(node)) return@visit SvgClip.Outline(Path())
-        val shape = svgShape(node, viewport, value = style::get)
-        val geometry = when {
+        val contentViewport = if (contentBounds != null) viewport.userCoordinates(1f, 1f) else viewport
+        val shape = svgShape(node, contentViewport, value = style::get)
+        val rawGeometry = when {
             shape != null -> SvgClip.Outline(when (style["visibility"]) {
                 "hidden", "collapse" -> Path()
                 else -> shape.path.apply { fillType = fillType(style["clip-rule"]) }
             })
-            node.name in textBlocks -> clipText(text(node, style, viewport, forClip = true), viewport)
+            node.name in textBlocks -> clipText(text(node, style, contentViewport, forClip = true), contentViewport)
             node.name == "use" -> {
                 val target = uri(node) ?: return@visit SvgClip.Outline(Path())
-                clipGeometry(target, stylesFor(target).resolve(target, style, useRoot = true), viewport)
+                clipGeometry(target, stylesFor(target).resolve(target, style, useRoot = true), contentViewport)
             }
-            node.name == "switch" -> switchChild(node)?.let { clipGeometry(it, stylesFor(it).resolve(it, style), viewport) }
+            node.name == "switch" -> switchChild(node)?.let { clipGeometry(it, stylesFor(it).resolve(it, style), contentViewport) }
                 ?: SvgClip.Outline(Path())
-            else -> clipChildren(node, style, viewport)
+            else -> clipChildren(node, style, contentViewport)
         }
         val clipValue = style["clip-path"]
-        val nested = paintServer(clipValue, style, "clip-path")?.takeIf { it.name == "clipPath" }
-            ?.let { clipReference(it, viewport, geometry.bounds) } ?: SvgClipShape.parse(clipValue)?.let { basic ->
-                budget.remaining -= basic.work
-                require(budget.remaining >= 0) { "SVG expansion exceeds limits" }
-                SvgClip.Outline(basic.outline(viewport, fontSize(style), style) { stroked ->
-                    // Descendant clips do not change the reference box of their container.
-                    if (node.name in textBlocks) geometry.bounds
-                    else localBounds(node, style, viewport, shape, strokeBox = stroked)
-                })
-            }
+        val clipServer = paintServer(clipValue, style, "clip-path")?.takeIf { it.name == "clipPath" }
+        val basicNested = if (clipServer != null) null else SvgClipShape.parse(clipValue)?.let { basic ->
+            budget.remaining -= basic.work
+            require(budget.remaining >= 0) { "SVG expansion exceeds limits" }
+            SvgClip.Outline(basic.outline(contentViewport, fontSize(style), style) { stroked ->
+                // Descendant clips do not change the reference box of their container.
+                if (node.name in textBlocks) rawGeometry.bounds
+                else localBounds(node, style, contentViewport, shape, strokeBox = stroked)
+            })
+        }
+        val shaped = if (basicNested == null) rawGeometry else intersectClips(rawGeometry, basicNested)
+        val geometry = if (contentBounds != null) transformClip(shaped, boundsMatrix(contentBounds)) else shaped
+        val nested = clipServer?.let { clipReference(it, viewport, geometry.bounds) }
         val clipped = if (nested == null) geometry else intersectClips(geometry, nested)
         val transform = drawingTransform(node, style, viewport) { stroked ->
             if (stroked) expandStrokeBounds(RectF(geometry.bounds), style, viewport) else geometry.bounds
@@ -1920,7 +1934,9 @@ private class SvgRenderer(
         val height = bitmap.height
         val lower = if (mask.layers.size > 1) {
             chargePixels(width, height)
-            ByteArray(width * height)
+            val area = width.toLong() * height
+            require(area in 0..Int.MAX_VALUE) { "SVG mask exceeds size limits" }
+            ByteArray(area.toInt())
         } else null
         var row: IntArray? = null
         for (index in mask.layers.indices.reversed()) {
@@ -2583,7 +2599,7 @@ private fun strokeWidth(style: SvgStyle, viewport: SvgViewport): Float =
 
 private fun strokeMiter(style: SvgStyle): Float = svgLength(style["stroke-miterlimit"], 1f, 4f).coerceAtLeast(1f)
 
-private fun strokeReferenceBounds(shape: SvgGeometry, style: SvgStyle, viewport: SvgViewport): RectF {
+private fun strokeReferenceBounds(shape: SvgGeometry, style: SvgStyle, viewport: SvgViewport, budget: SvgBudget): RectF {
     val path = shape.path
     val bounds = path.svgBounds()
     val width = strokeWidth(style, viewport)
@@ -2592,7 +2608,10 @@ private fun strokeReferenceBounds(shape: SvgGeometry, style: SvgStyle, viewport:
     configureStrokeGeometry(paint, style, width)
     val geometry = shape.stroke
     if (geometry != null && geometry.needsOutline(null)) {
-        bounds.union(geometry.outline(paint, style["stroke-linejoin"], null, Matrix(), false).path.svgBounds())
+        val expanded = geometry.outline(paint, style["stroke-linejoin"], null, Matrix(), false)
+        budget.remaining -= expanded.expansionCost
+        require(budget.remaining >= 0) { "SVG stroke outline exceeds limits" }
+        bounds.union(expanded.path.svgBounds())
     } else {
         val outline = RectF()
         path.computeStrokeBounds(paint, outline)
@@ -2653,11 +2672,12 @@ private fun innerViewport(rect: RectF, box: RectF?, initial: SvgViewport): SvgVi
     initial.userCoordinates(box?.width() ?: rect.width(), box?.height() ?: rect.height(), box?.left ?: 0f, box?.top ?: 0f)
 
 private fun viewportReference(value: String?, viewport: SvgViewport, fontSize: Float, horizontal: Boolean, default: Float): Float {
+    val origin = if (horizontal) viewport.left else viewport.top
     val extent = if (horizontal) viewport.width else viewport.height
     return when (val keyword = value?.trim()) {
-        "center" -> extent * 0.5f
-        "left", "right" -> if (!horizontal) default else if (keyword == "left") 0f else extent
-        "top", "bottom" -> if (horizontal) default else if (keyword == "top") 0f else extent
+        "center" -> origin + extent * 0.5f
+        "left", "right" -> if (!horizontal) default else if (keyword == "left") origin else origin + extent
+        "top", "bottom" -> if (horizontal) default else if (keyword == "top") origin else origin + extent
         else -> svgLength(value, extent, default, fontSize, viewport)
     }
 }

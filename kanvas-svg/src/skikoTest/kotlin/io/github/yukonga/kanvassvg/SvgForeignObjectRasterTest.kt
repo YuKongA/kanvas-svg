@@ -894,4 +894,18 @@ class SvgForeignObjectRasterTest {
         assertEquals(0, image[35, 4].toArgb())
         assertEquals(0, image[11, 20].toArgb())
     }
+
+    @Test
+    fun absolutePositionedElementCentersHorizontallyWithMarginAuto() = svgRasterTest {
+        val image = pixels("""
+            <foreignObject width="64" height="40">
+                <div xmlns="http://www.w3.org/1999/xhtml" style="position:relative;width:30px;height:20px">
+                    <div style="position:absolute;left:0;right:0;top:2px;width:10px;height:10px;margin:auto;background:lime"/>
+                </div>
+            </foreignObject>
+        """)
+        assertEquals(0, image[5, 6].toArgb())
+        assertEquals(0xff00ff00.toInt(), image[15, 6].toArgb())
+        assertEquals(0, image[25, 6].toArgb())
+    }
 }

@@ -83,6 +83,7 @@ internal class SvgStyle internal constructor(
     internal val useShadow: SvgUseShadow? = parent?.useShadow,
     private val referenceOrigins: Map<String, SvgReferenceOrigin> = emptyMap(),
 ) {
+    val rootFontSize: Float = parent?.rootFontSize ?: (values["font-size"]?.toFloatOrNull() ?: 16f)
     // A paint inherited through <use> keeps the URI context of its original declaration.
     fun referenceOrigin(property: String): SvgReferenceOrigin? = referenceOrigins[property]
         ?: if (property !in nonInheritedStyles && values[property] == null) parent?.referenceOrigin(property) else null
@@ -223,9 +224,7 @@ internal class SvgStyles(
             }
         }
         if (node["z-index"] != null || node["style"]?.contains("z-index", ignoreCase = true) == true) hasStackLevels = true
-        if (styleSheetPass != null && node.isXhtml && node.name == "link" &&
-            (node["type"] ?: "text/css").equals("text/css", ignoreCase = true)
-        ) {
+        if (styleSheetPass != null && node.isXhtml && node.name == "link" && isCssMimeType(node["type"])) {
             val href = node["href"]?.takeIf(String::isNotBlank)
             val relation = node["rel"]?.lowercase()?.split(cssWhitespace).orEmpty()
             if (href != null && "stylesheet" in relation && "alternate" !in relation && node["disabled"] == null
@@ -233,7 +232,7 @@ internal class SvgStyles(
                 readStyleSheet(SvgStyleSheetLink(href, node["media"]?.takeIf(String::isNotBlank)), inlineSheetUri(node.xmlBase))
             }
         }
-        if (node.name == "style" && (node["type"] ?: "text/css").equals("text/css", ignoreCase = true)) {
+        if (node.name == "style" && isCssMimeType(node["type"])) {
             val media = node["media"]
             if (media.isNullOrBlank() || matchesMedia(withoutCssComments(media, separateTokens = true))) {
                 readRules(buildString {
@@ -253,6 +252,11 @@ internal class SvgStyles(
                 previous = child
             }
         }
+    }
+
+    private fun isCssMimeType(type: String?): Boolean {
+        val mime = type?.substringBefore(';')?.trim()
+        return mime.isNullOrEmpty() || mime.equals("text/css", ignoreCase = true)
     }
 
     private fun readStyleSheet(link: SvgStyleSheetLink, base: String?) {
@@ -549,14 +553,15 @@ internal class SvgStyles(
                         value.toFloatOrNull() != null -> value
                         else -> {
                             val size = svgLength(fontSize ?: parent?.get("font-size"), 16f, 16f)
-                            if (value.endsWith(')')) svgMathLineHeight(value, size)
-                            else "${svgLength(value, size, fontSize = size)}px"
+                            val remViewport = SvgViewport(0f, 0f, rootFontSize = parent?.rootFontSize ?: size)
+                            if (value.endsWith(')')) svgMathLineHeight(value, size, remViewport)
+                            else "${svgLength(value, size, fontSize = size, viewport = remViewport)}px"
                         }
                     }
                     "inline-size", "path-length", "letter-spacing", "word-spacing", "kerning", "stroke-width", "stroke-dashoffset", "text-indent" ->
-                        computeFontRelativeLength(value, fontSize ?: parent?.get("font-size"))
+                        computeFontRelativeLength(value, fontSize ?: parent?.get("font-size"), parent?.rootFontSize)
                     "stroke-dasharray" -> fontRelativeDashLength.replace(value) { token ->
-                        computeFontRelativeLength(token.value, fontSize ?: parent?.get("font-size"))
+                        computeFontRelativeLength(token.value, fontSize ?: parent?.get("font-size"), parent?.rootFontSize)
                     }
                     "display", "visibility", "overflow", "fill-rule", "clip-rule", "stroke-linecap", "stroke-linejoin",
                     "shape-rendering", "image-rendering",
@@ -2146,6 +2151,7 @@ private fun cssPath(value: String): String? {
 
 private fun computeFontSize(value: String, parent: SvgStyle?): String {
     val inherited = parent?.get("font-size")?.toFloatOrNull() ?: 16f
+    val remViewport = SvgViewport(0f, 0f, rootFontSize = parent?.rootFontSize ?: 16f)
     val size = when (value.lowercase()) {
         "xx-small" -> 9f
         "x-small" -> 10f
@@ -2157,15 +2163,15 @@ private fun computeFontSize(value: String, parent: SvgStyle?): String {
         "xxx-large" -> 48f
         "smaller" -> inherited / 1.2f
         "larger" -> inherited * 1.2f
-        else -> svgLength(value, inherited, inherited, inherited)
+        else -> svgLength(value, inherited, inherited, inherited, remViewport)
     }
     return (size.takeIf { it.isFinite() && it >= 0f } ?: inherited).toString()
 }
 
-private fun computeFontRelativeLength(value: String, fontSize: String?): String {
+private fun computeFontRelativeLength(value: String, fontSize: String?, rootFontSize: Float?): String {
     if (!value.endsWith("em", true) && !value.endsWith("ex", true) && !value.endsWith("ch", true)) return value
     val size = fontSize?.toFloatOrNull() ?: 16f
-    val length = svgLength(value, size, Float.NaN, size)
+    val length = svgLength(value, size, Float.NaN, size, SvgViewport(0f, 0f, rootFontSize = rootFontSize ?: size))
     return if (length.isFinite()) length.toString() else value
 }
 

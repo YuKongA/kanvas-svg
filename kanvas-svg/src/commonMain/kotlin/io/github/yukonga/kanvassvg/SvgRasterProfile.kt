@@ -37,6 +37,7 @@ internal fun svgRasterSamples(bytes: ByteArray, mime: String): SvgRasterSamples?
 
 /** Adds ICC APP2 chunks to a JPEG whose prior profile has already been removed. */
 internal fun jpegWithProfile(jpeg: ByteArray, profile: ByteArray): ByteArray? {
+    if (profile.isEmpty()) return null
     val signature = "ICC_PROFILE\u0000"
     // A marker's length includes its length field, the signature and the sequence pair.
     val overhead = 4 + signature.length + 2

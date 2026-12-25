@@ -35,6 +35,7 @@ internal fun decodeSvgAvif(
         return null
     }
     val pixels = decoded.argb
+    if (decoded.width != width || decoded.height != height || pixels.size < width * height) return null
     if (transform != null) for (index in pixels.indices) pixels[index] = transform(pixels[index])
     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     var complete = false

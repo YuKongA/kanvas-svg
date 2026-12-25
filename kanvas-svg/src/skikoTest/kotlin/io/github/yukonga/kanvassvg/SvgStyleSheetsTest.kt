@@ -205,4 +205,19 @@ class SvgStyleSheetsTest {
         ))
         kotlin.test.assertNull(excessive)
     }
+
+    @Test
+    fun emptyAndParameterizedStyleTypeAttributesApplyCss() = svgRasterTest {
+        val svg = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">
+                <style type="">#a { fill: lime; }</style>
+                <style type="text/css; charset=utf-8">#b { fill: blue; }</style>
+                <rect id="a" width="8" height="8" fill="red"/>
+                <rect id="b" x="8" width="8" height="8" fill="red"/>
+            </svg>
+        """.trimIndent().encodeToByteArray()
+        val pixels = assertNotNull(renderSvgImage(svg, 4096, 32, 16)).bitmap.toPixelMap()
+        assertEquals(Color.Green, pixels[4, 4])
+        assertEquals(Color.Blue, pixels[12, 4])
+    }
 }

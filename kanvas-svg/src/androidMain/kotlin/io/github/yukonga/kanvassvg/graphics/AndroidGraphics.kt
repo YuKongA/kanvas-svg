@@ -491,7 +491,8 @@ internal actual fun decodeSvgRaster(
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outMimeType != mime || bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > rasterSide) sample *= 2
+    val longestSide = maxOf(bounds.outWidth, bounds.outHeight)
+    while ((longestSide - 1) / sample >= rasterSide) sample *= 2
     if (mime == "image/png" && sample > 1 && bounds.outWidth.toLong() * bounds.outHeight > 16_777_216L) {
         val inflatedBytes = pngInflatedBytes(bytes, bounds.outWidth, bounds.outHeight) ?: return null
         chargeInflatedBytes(inflatedBytes)

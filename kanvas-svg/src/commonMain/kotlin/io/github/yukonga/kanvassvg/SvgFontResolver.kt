@@ -10,6 +10,8 @@ fun interface SvgFontResolver {
     fun resolve(family: String, weight: Int, italic: Boolean): ByteArray?
 }
 
+private const val SVG_MAX_FONT_LOOKUPS = 256
+
 internal val svgGenericFontFamilies = setOf("serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui")
 
 internal class SvgFontResources(
@@ -32,7 +34,7 @@ internal class SvgFontResources(
         val name = family.lowercase()
         if (!allowGeneric && name in svgGenericFontFamilies) return null
         val key = Key(name, weight, italic)
-        if (key !in faces && faces.size < SVG_MAX_WORK) faces[key] = load(family, weight, italic)
+        if (key !in faces && faces.size < SVG_MAX_FONT_LOOKUPS) faces[key] = load(family, weight, italic)
         return faces[key] ?: fallback?.resolve(family, weight, italic, allowGeneric)
     }
 
@@ -43,9 +45,9 @@ internal class SvgFontResources(
 }
 
 private fun boundedFontLoader(resolver: SvgFontResolver, maxBytes: Int): (String, Int, Boolean) -> SvgResolvedFont? {
-    var remaining = maxBytes
+    var remaining = maxBytes.coerceAtLeast(0)
     return load@{ family, weight, italic ->
-        if (remaining == 0) return@load null
+        if (remaining <= 0) return@load null
         val bytes = resolver.resolve(family, weight, italic) ?: return@load null
         if (bytes.size !in 1..remaining) return@load null
         remaining -= bytes.size

@@ -375,34 +375,81 @@ private fun drawConicRamp(
 private fun GradientAxis.shader(
     colors: IntArray, offsets: FloatArray, length: Float, spread: Shader.TileMode, linearRgb: Boolean,
 ): Shader {
+    var rampColors = colors
+    var rampOffsets = offsets
+    if (radial && rampOffsets.first() < 0f) {
+        if (spread == Shader.TileMode.REPEAT) {
+            val span = rampOffsets.last() - rampOffsets.first()
+            if (span > 0f && span.isFinite()) {
+                val shift = (kotlin.math.ceil((-rampOffsets.first() / span).toDouble()) * span).toFloat()
+                if (shift.isFinite()) {
+                    rampOffsets = FloatArray(rampOffsets.size) { rampOffsets[it] + shift }
+                }
+            }
+        } else {
+            if (rampOffsets.last() <= 0f) return solidGradient(rampColors.last())
+            val firstPositive = rampOffsets.indexOfFirst { it > 0f }
+            if (firstPositive > 0) {
+                val prev = firstPositive - 1
+                val prevPos = rampOffsets[prev]
+                val nextPos = rampOffsets[firstPositive]
+                val zeroColor = if (prevPos == 0f) rampColors[prev] else {
+                    val t = (-prevPos / (nextPos - prevPos)).toDouble().coerceIn(0.0, 1.0)
+                    interpolateStopColor(rampColors[prev], rampColors[firstPositive], t, linearRgb)
+                }
+                val kept = rampColors.size - firstPositive + 1
+                rampColors = IntArray(kept) { if (it == 0) zeroColor else rampColors[firstPositive + it - 1] }
+                rampOffsets = FloatArray(kept) { if (it == 0) 0f else rampOffsets[firstPositive + it - 1] }
+            }
+        }
+    }
     // Preserve a hard transition such as black 50%, transparent 50% on a non-repeating gradient.
     val start = when {
-        spread == Shader.TileMode.REPEAT -> if (radial) maxOf(0f, offsets.first()) else offsets.first()
+        spread == Shader.TileMode.REPEAT -> if (radial) maxOf(0f, rampOffsets.first()) else rampOffsets.first()
         radial -> 0f
-        else -> minOf(0f, offsets.first())
+        else -> minOf(0f, rampOffsets.first())
     }
-    val end = if (spread == Shader.TileMode.CLAMP) maxOf(length, offsets.last()) else offsets.last()
-    if (end <= start || length <= 0f || !length.isFinite() || !(end - start).isFinite()) return solidGradient(colors.last())
-    for (i in offsets.indices) offsets[i] = ((offsets[i] - start) / (end - start)).coerceIn(0f, 1f)
+    val end = if (spread == Shader.TileMode.CLAMP) maxOf(length, rampOffsets.last()) else rampOffsets.last()
+    if (end <= start || length <= 0f || !length.isFinite() || !(end - start).isFinite()) return solidGradient(rampColors.last())
+    val normalized = FloatArray(rampOffsets.size) { ((rampOffsets[it] - start) / (end - start)).coerceIn(0f, 1f) }
     if (!radial) {
         val from = start / length
         val to = end / length
         val create = { ink: IntArray, positions: FloatArray ->
             LinearGradient(x + dx * from, y + dy * from, x + dx * to, y + dy * to, ink, positions, spread)
         }
-        return if (linearRgb) linearRgbShader(colors, offsets, create) else create(colors, offsets)
+        return if (linearRgb) linearRgbShader(rampColors, normalized, create) else create(rampColors, normalized)
     }
-    if (dy <= 0f || !dy.isFinite()) return solidGradient(colors.last())
+    if (dy <= 0f || !dy.isFinite()) return solidGradient(rampColors.last())
     val create = { ink: IntArray, positions: FloatArray ->
         if (start == 0f) RadialGradient(0f, 0f, end, ink, positions, spread)
         else RadialGradient(0f, 0f, start, 0f, 0f, end, ink, positions, spread)
     }
-    val shader = if (linearRgb) linearRgbShader(colors, offsets, create) else create(colors, offsets)
+    val shader = if (linearRgb) linearRgbShader(rampColors, normalized, create) else create(rampColors, normalized)
     shader.setLocalMatrix(Matrix().apply {
         preTranslate(x, y)
         preScale(1f, dy / dx)
     })
     return shader
+}
+
+private fun interpolateStopColor(first: Int, second: Int, t: Double, linearRgb: Boolean): Int {
+    val a0 = Color.alpha(first) / 255.0
+    val a1 = Color.alpha(second) / 255.0
+    val a = a0 + (a1 - a0) * t
+    if (a <= 0.0) return Color.TRANSPARENT
+    fun decode(channel: Int): Double {
+        val v = channel / 255.0
+        return if (!linearRgb) v else if (v <= 0.04045) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
+    }
+    fun encode(value: Double): Int {
+        val v = if (!linearRgb) value else if (value <= 0.0031308) value * 12.92 else 1.055 * value.pow(1.0 / 2.4) - 0.055
+        return (v.coerceIn(0.0, 1.0) * 255.0).roundToInt()
+    }
+    val r = (decode(Color.red(first)) * a0 + (decode(Color.red(second)) * a1 - decode(Color.red(first)) * a0) * t) / a
+    val g = (decode(Color.green(first)) * a0 + (decode(Color.green(second)) * a1 - decode(Color.green(first)) * a0) * t) / a
+    val b = (decode(Color.blue(first)) * a0 + (decode(Color.blue(second)) * a1 - decode(Color.blue(first)) * a0) * t) / a
+    return Color.argb((a.coerceIn(0.0, 1.0) * 255.0).roundToInt(), encode(r), encode(g), encode(b))
 }
 
 private fun linearAxis(words: List<String>): MaskAxis? {

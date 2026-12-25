@@ -212,8 +212,23 @@ internal fun Shaper.shapeSvgSpan(
 
 /** Skiko 0.156 returns UTF-16 from JVM RunHandler and UTF-8 from Native and Web RunHandler. */
 internal fun skikoTextOffsets(text: String, end: Int): IntArray? {
-    if (end == text.length) return null
-    val offsets = IntArray(end + 1)
+    if (end == text.length || end < 0) return null
+    var utf8Length = 0
+    var index = 0
+    while (index < text.length) {
+        val char = text[index++]
+        utf8Length += when {
+            char.code < 0x80 -> 1
+            char.code < 0x800 -> 2
+            char in '\uD800'..'\uDBFF' && index < text.length && text[index] in '\uDC00'..'\uDFFF' -> {
+                index++
+                4
+            }
+            else -> 3
+        }
+    }
+    if (utf8Length == text.length) return null
+    val offsets = IntArray(maxOf(end, utf8Length) + 1)
     var byte = 0
     var unit = 0
     while (unit < text.length) {
@@ -230,6 +245,6 @@ internal fun skikoTextOffsets(text: String, end: Int): IntArray? {
         }
         repeat(size) { offsets[byte++] = start }
     }
-    offsets[byte] = text.length
+    while (byte < offsets.size) offsets[byte++] = text.length
     return offsets
 }

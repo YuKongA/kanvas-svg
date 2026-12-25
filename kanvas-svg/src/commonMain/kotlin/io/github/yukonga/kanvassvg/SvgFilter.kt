@@ -840,7 +840,8 @@ private class FilterGraph(
             val hz = if (specular) lz + lightLength else lz
             val vectorLength = if (specular) norm(lx, ly, hz) else lightLength
             val dot = if (vectorLength == 0.0) 0.0 else ((nx * lx + ny * ly + hz) / (norm(nx, ny, 1.0) * vectorLength)).coerceIn(0.0, 1.0)
-            val gain = if (intensity == 0.0 || dot == 0.0) 0.0 else intensity * attenuation * dot.pow(exponent)
+            val rawGain = if (intensity == 0.0 || dot == 0.0) 0.0 else intensity * attenuation * dot.pow(exponent)
+            val gain = if (rawGain.isNaN()) 0.0 else rawGain
             val rLight = if (red == 0.0) 0.0 else gain * red
             val gLight = if (green == 0.0) 0.0 else gain * green
             val bLight = if (blue == 0.0) 0.0 else gain * blue
@@ -1038,7 +1039,8 @@ private fun edgeCoordinate(value: Double, low: Int, high: Int, edge: Edge): Doub
     Edge.WRAP -> {
         val size = high - low
         val fractional = (value - low) % size
-        low + if (fractional < 0) fractional + size else fractional
+        val wrapped = low + if (fractional < 0) fractional + size else fractional
+        if (wrapped >= high) low.toDouble() else wrapped
     }
 }
 
@@ -1107,7 +1109,11 @@ private fun premultiply(a: Double, r: Double, g: Double, b: Double): Long {
         quantize(alpha * g.coerceIn(0.0, 1.0)), quantize(alpha * b.coerceIn(0.0, 1.0)))
 }
 
-private fun quantize(value: Double): Int = (value.coerceIn(0.0, 1.0) * CHANNEL_MAX).roundToInt()
+private fun quantize(value: Double): Int = when {
+    value.isNaN() || value <= 0.0 -> 0
+    value >= 1.0 -> CHANNEL_MAX
+    else -> (value * CHANNEL_MAX).roundToInt()
+}
 
 private fun fromArgb(color: Int): Long {
     val alpha = (color ushr 24) * 257
