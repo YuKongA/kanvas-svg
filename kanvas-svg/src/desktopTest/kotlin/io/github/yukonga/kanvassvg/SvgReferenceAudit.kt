@@ -102,7 +102,7 @@ private fun compare(root: File, fields: List<String>, viewport: SvgViewport?, ca
         }
         val equal = if (fuzzy == null) different == 0 else {
             val (minChannel, maxChannel, minPixels, maxPixels) = fuzzy
-            (different == 0 && (minPixels == 0 || minChannel == 0)) ||
+            (different == 0 && minPixels == 0) ||
                 (maximum in minChannel..maxChannel && different in minPixels..maxPixels)
         }
         val passed = when (relation) {
@@ -146,12 +146,12 @@ private fun File.referenceResource(document: File, href: String): File? {
 private fun File.referenceImage(document: File, href: String): SvgImageResource? {
     val file = referenceResource(document, href) ?: return null
     val mime = when (val extension = file.extension.lowercase()) {
-        "svg" -> SVG_MIME_TYPE
+        "svg", "svgz" -> SVG_MIME_TYPE
         "jpg", "jpeg" -> "image/jpeg"
         "icc", "icm" -> "application/vnd.iccprofile"
-        "woff", "ttf", "otf" -> "font/$extension"
+        "woff", "woff2", "ttf", "otf", "sfnt" -> "font/$extension"
         "ttc", "otc" -> "font/collection"
-        "png", "gif", "webp" -> "image/$extension"
+        "png", "gif", "webp", "avif" -> "image/$extension"
         else -> return null
     }
     return SvgImageResource(mime, file.readBytes())

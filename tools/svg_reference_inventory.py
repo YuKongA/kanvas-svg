@@ -16,6 +16,8 @@ SMIL_ELEMENTS = {"animate", "animatecolor", "animatemotion", "animatetransform",
 
 
 class ReferenceLinks(HTMLParser):
+    RCDATA_CONTENT_ELEMENTS = ()
+
     def __init__(self):
         super().__init__()
         self.links = []
@@ -29,7 +31,7 @@ class ReferenceLinks(HTMLParser):
             self.dynamic = "scripted"
         elif tag in SMIL_ELEMENTS and self.dynamic is None:
             self.dynamic = "smil"
-        if tag == "meta" and values.get("name") == "fuzzy":
+        if tag == "meta" and (values.get("name") or "").lower() == "fuzzy":
             self.fuzzy.append(values.get("content") or "")
         if tag != "link":
             return
