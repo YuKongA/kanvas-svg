@@ -156,14 +156,15 @@ private val svgResourceMimeTypes = svgImageMimeTypes + svgIccMimeTypes + svgWebF
 private val svgDocumentMimeTypes = setOf(SVG_MIME_TYPE)
 private const val SVG_MAX_RESOURCE_LOADS = 256
 private const val SVG_MAX_ICC_PROFILES = 64
+private const val SVG_MAX_INTERMEDIATE_LAYERS = 32L
 
 private class SvgBudget(rasterSide: Int, maxBytes: Int) {
     var remaining = SVG_MAX_WORK
     var effectDepth = 0
     var remainingPixels = rasterSide.toLong().let { side ->
         if (side <= 0L) 0L
-        else if (side > Long.MAX_VALUE / side / 12L) Long.MAX_VALUE
-        else side * side * 12L
+        else if (side > Long.MAX_VALUE / side / SVG_MAX_INTERMEDIATE_LAYERS) Long.MAX_VALUE
+        else side * side * SVG_MAX_INTERMEDIATE_LAYERS
     }
     var remainingResourceBytes = maxBytes
     var remainingSvgXmlBytes = maxBytes
@@ -619,17 +620,25 @@ private class SvgRenderer(
                         }
                         return@withDrawingClip
                     }
-                    val layer = if (blend != null || isolate || alpha < 1f && !singlePaint || maskBorder != null && mask == null) {
-                        val region = when {
-                            filter != null -> filter.last().region
-                            mask != null -> mask.region
-                            else -> localBounds(node, style, drawing.viewport, shape, text, elementViewport, painted = true)
-                        }
+                    val runEffects = (mask != null || filter != null) && bounds != null
+                    val layer = if (!runEffects && (blend != null || isolate || alpha < 1f && !singlePaint || maskBorder != null && mask == null)) {
+                        val region = localBounds(node, style, drawing.viewport, shape, text, elementViewport, painted = true)
                         saveOpacityLayer(canvas, alpha, region, blend)
                     } else null
                     try {
-                        if ((mask != null || filter != null) && bounds != null) {
-                            drawEffects(clippedDrawing, style, bounds, mask, filter) { target ->
+                        if (runEffects) {
+                            drawEffects(
+                                drawing = clippedDrawing,
+                                style = style,
+                                bounds = bounds,
+                                mask = mask,
+                                filter = filter,
+                                alpha = alpha,
+                                blend = blend,
+                                paintedBounds = {
+                                    localBounds(node, style, drawing.viewport, shape, text, elementViewport, painted = true, includeEffects = false)
+                                },
+                            ) { target ->
                                 drawContent(node, style, target, shape, text, elementViewport)
                             }
                         } else {
@@ -1687,6 +1696,9 @@ private class SvgRenderer(
         bounds: RectF,
         mask: Mask?,
         filter: List<FilterStage>?,
+        alpha: Float = 1f,
+        blend: BlendMode? = null,
+        paintedBounds: (() -> RectF?)? = null,
         drawSource: (SvgDrawing) -> Unit,
     ) {
         require(++budget.effectDepth <= 8) { "SVG effect nesting exceeds limits" }
@@ -1698,7 +1710,7 @@ private class SvgRenderer(
                 val canvas = drawing.canvas
                 canvas.saved {
                     canvas.clipRect(region)
-                    val layer = saveOpacityLayer(canvas, 1f, region)
+                    val layer = saveOpacityLayer(canvas, alpha, region, blend)
                     try {
                         drawSource(drawing)
                     } finally {
@@ -1706,6 +1718,16 @@ private class SvgRenderer(
                     }
                 }
                 return
+            }
+            if (filter?.size == 1) {
+                val support = filter[0].node?.singleGaussianBlurSupport(bounds.width(), bounds.height())
+                if (support != null) {
+                    val tightened = tightenGaussianFilterRegion(drawing.canvas, region, support, paintedBounds?.invoke())
+                    if (tightened != null) {
+                        if (tightened.isEmpty) return
+                        region = tightened
+                    }
+                }
             }
             val sourceMatrix = Matrix()
             // A mask needs coverage at the destination pixels. A filter can require its own sampling grid.
@@ -1799,12 +1821,18 @@ private class SvgRenderer(
                     source.canvas.getMatrix(sourceMatrix)
                     applyMask(result, sourceMatrix, mask, bounds, drawing.viewport, style)
                 }
+                val compositePaint = if (alpha < 1f || blend != null) {
+                    Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                        this.alpha = (alpha * 255).roundToInt()
+                        blendMode = blend
+                    }
+                } else bitmapPaint
                 val canvas = drawing.canvas
                 if (deviceRegion == null) {
-                    canvas.drawBitmap(result, null, region, bitmapPaint)
+                    canvas.drawBitmap(result, null, region, compositePaint)
                 } else canvas.saved {
                     canvas.setMatrix(null)
-                    canvas.drawBitmap(result, deviceRegion.left, deviceRegion.top, bitmapPaint)
+                    canvas.drawBitmap(result, deviceRegion.left, deviceRegion.top, compositePaint)
                 }
             } finally {
                 if (result !== source.bitmap) result.recycle()
@@ -1813,6 +1841,47 @@ private class SvgRenderer(
         } finally {
             budget.effectDepth--
         }
+    }
+
+    private fun tightenGaussianFilterRegion(
+        canvas: Canvas,
+        region: RectF,
+        support: Pair<Float, Float>,
+        painted: RectF?,
+    ): RectF? {
+        if (painted == null) return null
+        if (painted.isEmpty) return RectF()
+        val matrix = Matrix().also(canvas::getMatrix)
+        val axes = floatArrayOf(1f, 0f, 0f, 1f)
+        matrix.mapVectors(axes)
+        val scaleX = hypot(axes[0].toDouble(), axes[1].toDouble())
+        val scaleY = hypot(axes[2].toDouble(), axes[3].toDouble())
+        if (!scaleX.isFinite() || !scaleY.isFinite() || scaleX <= 0.0 || scaleY <= 0.0) return null
+        val marginX = support.first + (3.0 / scaleX).toFloat()
+        val marginY = support.second + (3.0 / scaleY).toFloat()
+        val inverse = if (axes[1] == 0f && axes[2] == 0f && axes[0] != 0f && axes[3] != 0f) {
+            Matrix().takeIf { matrix.invert(it) }
+        } else null
+        fun snapToDevicePixels(rect: RectF) {
+            if (inverse == null) return
+            val device = RectF(rect).also(matrix::mapRect)
+            device.set(floor(device.left), floor(device.top), ceil(device.right), ceil(device.bottom))
+            inverse.mapRect(device)
+            rect.set(device.left, device.top, device.right, device.bottom)
+        }
+        val tightened = RectF(
+            painted.left - marginX,
+            painted.top - marginY,
+            painted.right + marginX,
+            painted.bottom + marginY,
+        ).also(::snapToDevicePixels)
+        if (!tightened.intersect(region)) return RectF()
+        val visible = RectF(canvas.clipBounds)
+        if (visible.isEmpty) return RectF()
+        visible.inset(-marginX, -marginY)
+        snapToDevicePixels(visible)
+        if (!tightened.intersect(visible)) return RectF()
+        return tightened
     }
 
     private fun filterSurface(canvas: Canvas, region: RectF, node: SvgNode?): Surface? {

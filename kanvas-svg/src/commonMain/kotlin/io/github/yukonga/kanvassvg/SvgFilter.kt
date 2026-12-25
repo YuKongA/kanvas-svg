@@ -46,7 +46,7 @@ internal const val MAX_FILTER_STEPS = 128
 private const val MAX_MERGE_INPUTS = 128
 private const val MAX_FILTER_PIXELS = 4_194_304L
 private const val MAX_FILTER_SAMPLES = 16_777_216L
-private const val MAX_FILTER_WORK = 96_000_000L
+private const val MAX_FILTER_WORK = 256_000_000L
 private const val CHANNEL_MAX = 65535
 private const val RED = 32
 private const val GREEN = 16
@@ -1076,7 +1076,31 @@ internal fun SvgNode.isIdentityGaussianFilter(): Boolean {
     return x == 0.0 && y == 0.0
 }
 
+/**
+ * For a single `feGaussianBlur` over `SourceGraphic` or `SourceAlpha` with `edgeMode="none"` and no explicit
+ * `filterRes` or primitive subregion, returns the user-space blur support `(rx, ry)` beyond painted bounds.
+ */
+internal fun SvgNode.singleGaussianBlurSupport(boundsWidth: Float, boundsHeight: Float): Pair<Float, Float>? {
+    if (get("filterRes") != null) return null
+    val primitive = children.singleOrNull() ?: return null
+    if (primitive.name != "feGaussianBlur") return null
+    if (primitive["in"]?.trim().orEmpty() !in gaussianSupportInputs ||
+        primitive["x"] != null || primitive["y"] != null || primitive["width"] != null || primitive["height"] != null
+    ) return null
+    val edge = primitive["edgeMode"]?.trim()?.lowercase()
+    if (edge != null && edge != "none") return null
+    val (sx, sy) = pair(primitive, "stdDeviation", 0.0)
+    if (!sx.isFinite() || !sy.isFinite() || sx < 0.0 || sy < 0.0) return null
+    val objectUnits = get("primitiveUnits") == "objectBoundingBox"
+    val unitX = if (objectUnits) boundsWidth.toDouble() else 1.0
+    val unitY = if (objectUnits) boundsHeight.toDouble() else 1.0
+    val rx = (sx * unitX * 3.25).toFloat()
+    val ry = (sy * unitY * 3.25).toFloat()
+    return if (rx.isFinite() && ry.isFinite()) rx to ry else null
+}
+
 private val identityGaussianInputs = setOf("", "SourceGraphic")
+private val gaussianSupportInputs = setOf("", "SourceGraphic", "SourceAlpha")
 
 private fun channelSelector(value: String?): Int = when (value) {
     "R" -> RED
