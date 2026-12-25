@@ -1,0 +1,242 @@
+package io.github.yukonga.kanvassvg.example
+
+import io.github.yukonga.kanvassvg.ParsedSvgDocument
+import io.github.yukonga.kanvassvg.SvgFailureReason
+import io.github.yukonga.kanvassvg.SvgImageRaster
+import io.github.yukonga.kanvassvg.SvgInput
+import io.github.yukonga.kanvassvg.SvgParseOptions
+import io.github.yukonga.kanvassvg.SvgRect
+import io.github.yukonga.kanvassvg.SvgRenderOptions
+import io.github.yukonga.kanvassvg.SvgResult
+import io.github.yukonga.kanvassvg.SvgSize
+import io.github.yukonga.kanvassvg.parseSvgDocumentResult
+import kotlin.time.DurationUnit
+import kotlin.time.TimeSource
+
+internal enum class PreviewBackground(val label: String) {
+    Checkerboard("Grid"),
+    Light("Light"),
+    Dark("Dark"),
+}
+
+internal enum class ZoomMode(val label: String) {
+    Fit("Fit"),
+    Actual100("100%"),
+    Zoom200("200%"),
+}
+
+internal sealed interface PlaygroundSource {
+    val label: String
+    val isEditableText: Boolean
+
+    fun toBytes(): ByteArray
+
+    data class Text(
+        override val label: String,
+        val xml: String,
+    ) : PlaygroundSource {
+        override val isEditableText: Boolean get() = true
+        override fun toBytes(): ByteArray = xml.encodeToByteArray()
+    }
+
+    class Binary(
+        override val label: String,
+        val bytes: ByteArray,
+    ) : PlaygroundSource {
+        override val isEditableText: Boolean get() = false
+        override fun toBytes(): ByteArray = bytes
+    }
+}
+
+internal data class PlaygroundRenderConfig(
+    val inputMode: SvgInput = SvgInput.Static,
+    val darkMode: Boolean = false,
+    val maxBytes: Int = SvgParseOptions.DEFAULT_MAX_BYTES,
+    val maxRasterSide: Int = SvgRenderOptions.DEFAULT_MAX_RASTER_SIDE,
+    val maxRasterScale: Float = SvgRenderOptions.DEFAULT_MAX_RASTER_SCALE,
+    val viewportWidthText: String = "",
+    val viewportHeightText: String = "",
+    val fragment: String = "",
+    val additionalCss: String = "",
+    val previewBackground: PreviewBackground = PreviewBackground.Checkerboard,
+    val zoomMode: ZoomMode = ZoomMode.Fit,
+)
+
+internal sealed interface ViewportParseResult {
+    data object None : ViewportParseResult
+    data class Valid(val size: SvgSize) : ViewportParseResult
+    data class Invalid(val message: String) : ViewportParseResult
+}
+
+internal fun parseViewportInput(widthText: String, heightText: String): ViewportParseResult {
+    val trimmedW = widthText.trim()
+    val trimmedH = heightText.trim()
+    if (trimmedW.isEmpty() && trimmedH.isEmpty()) return ViewportParseResult.None
+    if (trimmedW.isEmpty() || trimmedH.isEmpty()) {
+        return ViewportParseResult.Invalid("Specify both width and height for an explicit viewport.")
+    }
+    val w = trimmedW.toIntOrNull()
+    val h = trimmedH.toIntOrNull()
+    if (w == null || h == null || w <= 0 || h <= 0) {
+        return ViewportParseResult.Invalid("Viewport width and height must be positive integers.")
+    }
+    return ViewportParseResult.Valid(SvgSize(w, h))
+}
+
+internal class PlaygroundRenderSnapshot(
+    val sourceBytesCount: Int,
+    val intrinsicWidth: Float?,
+    val intrinsicHeight: Float?,
+    val viewBox: SvgRect?,
+    val raster: SvgImageRaster?,
+    val failure: SvgResult.Failure?,
+    val parseDurationMs: Double,
+    val renderDurationMs: Double,
+    val reusedParsedDocument: Boolean,
+)
+
+/**
+ * Caches the most recent [ParsedSvgDocument] keyed by input bytes and [SvgInput] mode,
+ * so changing render-only options reuses the parsed tree without re-parsing XML.
+ */
+internal class PlaygroundRenderSession {
+    private var cachedBytes: ByteArray? = null
+    private var cachedInputMode: SvgInput? = null
+    private var cachedMaxBytes: Int? = null
+    private var cachedDocument: ParsedSvgDocument? = null
+    private var lastParseDurationMs: Double = 0.0
+
+    fun render(
+        bytes: ByteArray,
+        config: PlaygroundRenderConfig,
+    ): PlaygroundRenderSnapshot {
+        val parseOptions = SvgParseOptions {
+            input = config.inputMode
+            maxBytes = config.maxBytes
+        }
+
+        val canReuse = cachedDocument != null &&
+            cachedInputMode == config.inputMode &&
+            cachedMaxBytes == config.maxBytes &&
+            cachedBytes != null &&
+            cachedBytes.contentEquals(bytes)
+
+        val document: ParsedSvgDocument
+        val parseDurationMs: Double
+        if (canReuse) {
+            document = cachedDocument!!
+            parseDurationMs = lastParseDurationMs
+        } else {
+            val parseMark = TimeSource.Monotonic.markNow()
+            val parseResult = parseSvgDocumentResult(bytes, parseOptions)
+            parseDurationMs = parseMark.elapsedNow().toDouble(DurationUnit.MILLISECONDS)
+            when (parseResult) {
+                is SvgResult.Failure -> {
+                    cachedBytes = null
+                    cachedInputMode = null
+                    cachedMaxBytes = null
+                    cachedDocument = null
+                    lastParseDurationMs = parseDurationMs
+                    return PlaygroundRenderSnapshot(
+                        sourceBytesCount = bytes.size,
+                        intrinsicWidth = null,
+                        intrinsicHeight = null,
+                        viewBox = null,
+                        raster = null,
+                        failure = parseResult,
+                        parseDurationMs = parseDurationMs,
+                        renderDurationMs = 0.0,
+                        reusedParsedDocument = false,
+                    )
+                }
+
+                is SvgResult.Success -> {
+                    document = parseResult.value
+                    cachedBytes = bytes.copyOf()
+                    cachedInputMode = config.inputMode
+                    cachedMaxBytes = config.maxBytes
+                    cachedDocument = document
+                    lastParseDurationMs = parseDurationMs
+                }
+            }
+        }
+
+        val viewportResult = parseViewportInput(config.viewportWidthText, config.viewportHeightText)
+        if (viewportResult is ViewportParseResult.Invalid) {
+            return PlaygroundRenderSnapshot(
+                sourceBytesCount = bytes.size,
+                intrinsicWidth = document.intrinsicWidth,
+                intrinsicHeight = document.intrinsicHeight,
+                viewBox = document.viewBox,
+                raster = null,
+                failure = SvgResult.Failure(SvgFailureReason.InvalidOptions, viewportResult.message),
+                parseDurationMs = parseDurationMs,
+                renderDurationMs = 0.0,
+                reusedParsedDocument = canReuse,
+            )
+        }
+
+        val renderOptions = SvgRenderOptions {
+            viewport = (viewportResult as? ViewportParseResult.Valid)?.size
+            darkMode = config.darkMode
+            maxRasterSide = config.maxRasterSide
+            maxRasterScale = config.maxRasterScale
+            fragment = config.fragment.trim().ifEmpty { null }
+            additionalCss = config.additionalCss.trim().ifEmpty { null }
+            imageResolver = exampleImageResolver
+            styleSheetLoader = exampleStyleSheetLoader
+        }
+
+        val renderMark = TimeSource.Monotonic.markNow()
+        val renderResult = document.renderResult(renderOptions)
+        val renderDurationMs = renderMark.elapsedNow().toDouble(DurationUnit.MILLISECONDS)
+
+        return when (renderResult) {
+            is SvgResult.Success -> PlaygroundRenderSnapshot(
+                sourceBytesCount = bytes.size,
+                intrinsicWidth = document.intrinsicWidth,
+                intrinsicHeight = document.intrinsicHeight,
+                viewBox = document.viewBox,
+                raster = renderResult.value,
+                failure = null,
+                parseDurationMs = parseDurationMs,
+                renderDurationMs = renderDurationMs,
+                reusedParsedDocument = canReuse,
+            )
+
+            is SvgResult.Failure -> PlaygroundRenderSnapshot(
+                sourceBytesCount = bytes.size,
+                intrinsicWidth = document.intrinsicWidth,
+                intrinsicHeight = document.intrinsicHeight,
+                viewBox = document.viewBox,
+                raster = null,
+                failure = renderResult,
+                parseDurationMs = parseDurationMs,
+                renderDurationMs = renderDurationMs,
+                reusedParsedDocument = canReuse,
+            )
+        }
+    }
+}
+
+internal fun evaluatePlaygroundRender(
+    source: PlaygroundSource,
+    config: PlaygroundRenderConfig,
+    session: PlaygroundRenderSession = PlaygroundRenderSession(),
+): PlaygroundRenderSnapshot = session.render(source.toBytes(), config)
+
+internal fun formatOneDecimal(value: Double): String {
+    val tenths = kotlin.math.round(value * 10.0).toLong()
+    val whole = tenths / 10L
+    val frac = kotlin.math.abs(tenths % 10L)
+    return "$whole.$frac"
+}
+
+internal fun formatMetricFloat(value: Float): String {
+    val rounded = kotlin.math.round(value)
+    return if (kotlin.math.abs(value - rounded) < 0.05f) {
+        rounded.toInt().toString()
+    } else {
+        formatOneDecimal(value.toDouble())
+    }
+}

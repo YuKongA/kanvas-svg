@@ -1,0 +1,422 @@
+package io.github.yukonga.kanvassvg.example
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+private enum class InspectorTab(val label: String) {
+    Options("Options"),
+    Source("Source"),
+}
+
+private enum class CompactTab(val label: String) {
+    Preview("Preview"),
+    Options("Options"),
+    Source("Source"),
+}
+
+/**
+ * Interactive multiplatform playground for testing KanvasSVG parsing, options, and rasterization.
+ */
+@Composable
+public fun KanvasSvgExampleApp(
+    modifier: Modifier = Modifier,
+) {
+    KanvasSvgExampleAppInternal(
+        modifier = modifier,
+        onOpenFile = null,
+    )
+}
+
+@Composable
+internal fun KanvasSvgExampleAppInternal(
+    modifier: Modifier = Modifier,
+    onOpenFile: (() -> PlaygroundSource?)? = null,
+) {
+    var activeSample by remember { mutableStateOf(SvgSampleCatalog.defaultSample) }
+    var source by remember {
+        mutableStateOf<PlaygroundSource>(
+            PlaygroundSource.Text(
+                label = SvgSampleCatalog.defaultSample.title,
+                xml = SvgSampleCatalog.defaultSample.svg,
+            ),
+        )
+    }
+    var config by remember {
+        mutableStateOf(
+            PlaygroundRenderConfig(
+                inputMode = SvgSampleCatalog.defaultSample.defaultInput,
+                darkMode = SvgSampleCatalog.defaultSample.defaultDarkMode,
+            ),
+        )
+    }
+    var appDarkTheme by remember { mutableStateOf(false) }
+    var snapshot by remember { mutableStateOf<PlaygroundRenderSnapshot?>(null) }
+    var isRendering by remember { mutableStateOf(true) }
+    val renderSession = remember { PlaygroundRenderSession() }
+
+    LaunchedEffect(
+        source,
+        config.inputMode,
+        config.darkMode,
+        config.maxBytes,
+        config.maxRasterSide,
+        config.maxRasterScale,
+        config.viewportWidthText,
+        config.viewportHeightText,
+        config.fragment,
+        config.additionalCss,
+    ) {
+        isRendering = true
+        if (source.isEditableText) {
+            delay(80)
+        }
+        val bytes = source.toBytes()
+        val result = withContext(Dispatchers.Default) {
+            renderSession.render(bytes, config)
+        }
+        snapshot = result
+        isRendering = false
+    }
+
+    KanvasSvgPlaygroundContent(
+        samples = SvgSampleCatalog.samples,
+        activeSample = activeSample,
+        source = source,
+        config = config,
+        snapshot = snapshot,
+        isRendering = isRendering,
+        appDarkTheme = appDarkTheme,
+        onToggleAppTheme = { appDarkTheme = !appDarkTheme },
+        onSelectSample = { sample ->
+            activeSample = sample
+            source = PlaygroundSource.Text(label = sample.title, xml = sample.svg)
+            config = config.copy(
+                inputMode = sample.defaultInput,
+                darkMode = sample.defaultDarkMode,
+                fragment = "",
+                additionalCss = "",
+            )
+        },
+        onXmlChange = { editedXml ->
+            source = PlaygroundSource.Text(label = "${activeSample.title} (edited)", xml = editedXml)
+        },
+        onResetSample = {
+            source = PlaygroundSource.Text(label = activeSample.title, xml = activeSample.svg)
+            config = config.copy(
+                inputMode = activeSample.defaultInput,
+                darkMode = activeSample.defaultDarkMode,
+                viewportWidthText = "",
+                viewportHeightText = "",
+                fragment = "",
+                additionalCss = "",
+            )
+        },
+        onConfigChange = { config = it },
+        onOpenFile = onOpenFile?.let { loader ->
+            {
+                val loaded = loader()
+                if (loaded != null) {
+                    source = loaded
+                    config = config.copy(fragment = "")
+                }
+            }
+        },
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun KanvasSvgPlaygroundContent(
+    samples: List<SvgSample>,
+    activeSample: SvgSample,
+    source: PlaygroundSource,
+    config: PlaygroundRenderConfig,
+    snapshot: PlaygroundRenderSnapshot?,
+    isRendering: Boolean,
+    appDarkTheme: Boolean,
+    onToggleAppTheme: () -> Unit,
+    onSelectSample: (SvgSample) -> Unit,
+    onXmlChange: (String) -> Unit,
+    onResetSample: () -> Unit,
+    onConfigChange: (PlaygroundRenderConfig) -> Unit,
+    onOpenFile: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val palette = if (appDarkTheme) darkPlaygroundPalette else lightPlaygroundPalette
+    var wideInspectorTab by remember { mutableStateOf(InspectorTab.Options) }
+    var compactTab by remember { mutableStateOf(CompactTab.Preview) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(palette.background),
+    ) {
+        PlaygroundHeader(
+            activeSample = activeSample,
+            appDarkTheme = appDarkTheme,
+            palette = palette,
+            onToggleAppTheme = onToggleAppTheme,
+            onOpenFile = onOpenFile,
+        )
+
+        SampleBar(
+            samples = samples,
+            activeSample = activeSample,
+            palette = palette,
+            onSelectSample = onSelectSample,
+        )
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(12.dp),
+        ) {
+            val isWide = maxWidth >= 860.dp
+            if (isWide) {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1.25f)
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        SvgPreviewStage(
+                            snapshot = snapshot,
+                            isRendering = isRendering,
+                            config = config,
+                            palette = palette,
+                            onBackgroundChange = { onConfigChange(config.copy(previewBackground = it)) },
+                            onZoomModeChange = { onConfigChange(config.copy(zoomMode = it)) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                        )
+                        MetadataStrip(
+                            snapshot = snapshot,
+                            palette = palette,
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(0.95f)
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            InspectorTab.entries.forEach { tab ->
+                                PlaygroundChip(
+                                    label = tab.label,
+                                    selected = wideInspectorTab == tab,
+                                    palette = palette,
+                                    onClick = { wideInspectorTab = tab },
+                                )
+                            }
+                        }
+
+                        when (wideInspectorTab) {
+                            InspectorTab.Options -> RenderOptionsPanel(
+                                config = config,
+                                activeSample = activeSample,
+                                palette = palette,
+                                onConfigChange = onConfigChange,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                            )
+
+                            InspectorTab.Source -> SourceEditorPanel(
+                                source = source,
+                                palette = palette,
+                                onXmlChange = onXmlChange,
+                                onResetSample = onResetSample,
+                                onOpenFile = onOpenFile,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                            )
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CompactTab.entries.forEach { tab ->
+                            PlaygroundChip(
+                                label = tab.label,
+                                selected = compactTab == tab,
+                                palette = palette,
+                                onClick = { compactTab = tab },
+                            )
+                        }
+                    }
+
+                    when (compactTab) {
+                        CompactTab.Preview -> {
+                            SvgPreviewStage(
+                                snapshot = snapshot,
+                                isRendering = isRendering,
+                                config = config,
+                                palette = palette,
+                                onBackgroundChange = { onConfigChange(config.copy(previewBackground = it)) },
+                                onZoomModeChange = { onConfigChange(config.copy(zoomMode = it)) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                            )
+                            MetadataStrip(
+                                snapshot = snapshot,
+                                palette = palette,
+                            )
+                        }
+
+                        CompactTab.Options -> RenderOptionsPanel(
+                            config = config,
+                            activeSample = activeSample,
+                            palette = palette,
+                            onConfigChange = onConfigChange,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                        )
+
+                        CompactTab.Source -> SourceEditorPanel(
+                            source = source,
+                            palette = palette,
+                            onXmlChange = onXmlChange,
+                            onResetSample = onResetSample,
+                            onOpenFile = onOpenFile,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaygroundHeader(
+    activeSample: SvgSample,
+    appDarkTheme: Boolean,
+    palette: PlaygroundPalette,
+    onToggleAppTheme: () -> Unit,
+    onOpenFile: (() -> Unit)?,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.surface)
+            .border(width = 1.dp, color = palette.border, shape = RoundedCornerShape(0.dp))
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            BasicText(
+                text = "KanvasSVG Playground",
+                style = TextStyle(
+                    color = palette.textPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+            )
+            BasicText(
+                text = activeSample.description,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(
+                    color = palette.textMuted,
+                    fontSize = 12.sp,
+                ),
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onOpenFile != null) {
+                PlaygroundActionButton(
+                    label = "Open File…",
+                    palette = palette,
+                    emphasized = true,
+                    onClick = onOpenFile,
+                )
+            }
+            PlaygroundActionButton(
+                label = if (appDarkTheme) "UI: Dark" else "UI: Light",
+                palette = palette,
+                onClick = onToggleAppTheme,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SampleBar(
+    samples: List<SvgSample>,
+    activeSample: SvgSample,
+    palette: PlaygroundPalette,
+    onSelectSample: (SvgSample) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.surfaceElevated)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SectionLabel("SAMPLES", palette, modifier = Modifier.padding(end = 4.dp))
+        samples.forEach { sample ->
+            PlaygroundChip(
+                label = sample.title,
+                selected = sample.id == activeSample.id,
+                palette = palette,
+                onClick = { onSelectSample(sample) },
+            )
+        }
+    }
+}

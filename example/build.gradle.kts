@@ -1,0 +1,76 @@
+import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
+
+plugins {
+    alias(libs.plugins.kotlinMultiplatform)
+    alias(libs.plugins.androidKotlinMultiplatformLibrary)
+    alias(libs.plugins.composeMultiplatform)
+    alias(libs.plugins.composeCompiler)
+}
+
+kotlin {
+    jvmToolchain(21)
+
+    android {
+        namespace = "io.github.yukonga.kanvassvg.example.shared"
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 2
+            }
+        }
+        minSdk = 29
+    }
+
+    jvm("desktop")
+
+    js {
+        outputModuleName = "kanvas-svg-example"
+        browser {
+            commonWebpackConfig {
+                outputFileName = "example.js"
+            }
+        }
+        binaries.executable()
+    }
+
+    @OptIn(ExperimentalWasmDsl::class)
+    wasmJs {
+        outputModuleName = "kanvas-svg-example"
+        browser {
+            commonWebpackConfig {
+                outputFileName = "example.js"
+            }
+        }
+        binaries.executable()
+    }
+
+    applyDefaultHierarchyTemplate()
+
+    sourceSets {
+        commonMain.dependencies {
+            implementation(project(":kanvas-svg"))
+            implementation(libs.compose.runtime)
+            implementation(libs.compose.foundation)
+            implementation(libs.compose.ui)
+            implementation(libs.coroutines.core)
+        }
+
+        named("desktopMain") {
+            dependencies {
+                implementation(libs.coroutines.swing)
+            }
+        }
+
+        named("desktopTest") {
+            dependencies {
+                implementation(kotlin("test"))
+                implementation(libs.coroutines.test)
+            }
+        }
+    }
+}
+
+compose.desktop {
+    application {
+        mainClass = "io.github.yukonga.kanvassvg.example.MainKt"
+    }
+}
