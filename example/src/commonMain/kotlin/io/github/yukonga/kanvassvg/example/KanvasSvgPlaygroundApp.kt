@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -62,6 +63,7 @@ internal fun KanvasSvgExampleAppInternal(
     onOpenFile: (() -> PlaygroundSource?)? = null,
 ) {
     var activeSample by remember { mutableStateOf<SvgSample?>(SvgSampleCatalog.defaultSample) }
+    var lastOpenedFile by remember { mutableStateOf<PlaygroundSource?>(null) }
     var originalSource by remember {
         mutableStateOf<PlaygroundSource>(
             PlaygroundSource.Text(
@@ -111,6 +113,7 @@ internal fun KanvasSvgExampleAppInternal(
     KanvasSvgPlaygroundContent(
         samples = SvgSampleCatalog.samples,
         activeSample = activeSample,
+        lastOpenedFileLabel = lastOpenedFile?.label,
         originalSourceLabel = originalSource.label,
         source = source,
         config = config,
@@ -129,6 +132,18 @@ internal fun KanvasSvgExampleAppInternal(
                 fragment = "",
                 additionalCss = "",
             )
+        },
+        onSelectLocalFile = {
+            val local = lastOpenedFile
+            if (local != null) {
+                activeSample = null
+                originalSource = local
+                source = local
+                config = config.copy(
+                    fragment = "",
+                    additionalCss = "",
+                )
+            }
         },
         onXmlChange = { editedXml ->
             val editedLabel = if (editedXml == (originalSource as? PlaygroundSource.Text)?.xml) {
@@ -155,6 +170,7 @@ internal fun KanvasSvgExampleAppInternal(
                 val loaded = loader()
                 if (loaded != null) {
                     activeSample = null
+                    lastOpenedFile = loaded
                     originalSource = loaded
                     source = loaded
                     config = config.copy(
@@ -172,6 +188,7 @@ internal fun KanvasSvgExampleAppInternal(
 internal fun KanvasSvgPlaygroundContent(
     samples: List<SvgSample>,
     activeSample: SvgSample?,
+    lastOpenedFileLabel: String?,
     originalSourceLabel: String,
     source: PlaygroundSource,
     config: PlaygroundRenderConfig,
@@ -180,6 +197,7 @@ internal fun KanvasSvgPlaygroundContent(
     appDarkTheme: Boolean,
     onToggleAppTheme: () -> Unit,
     onSelectSample: (SvgSample) -> Unit,
+    onSelectLocalFile: () -> Unit,
     onXmlChange: (String) -> Unit,
     onResetSample: () -> Unit,
     onConfigChange: (PlaygroundRenderConfig) -> Unit,
@@ -206,9 +224,10 @@ internal fun KanvasSvgPlaygroundContent(
         SampleBar(
             samples = samples,
             activeSample = activeSample,
-            localFileLabel = if (activeSample == null) originalSourceLabel else null,
+            localFileLabel = lastOpenedFileLabel,
             palette = palette,
             onSelectSample = onSelectSample,
+            onSelectLocalFile = onSelectLocalFile,
         )
 
         BoxWithConstraints(
@@ -416,12 +435,19 @@ private fun SampleBar(
     localFileLabel: String?,
     palette: PlaygroundPalette,
     onSelectSample: (SvgSample) -> Unit,
+    onSelectLocalFile: () -> Unit,
 ) {
+    val scrollState = rememberScrollState()
+    LaunchedEffect(activeSample, localFileLabel) {
+        if (activeSample == null && localFileLabel != null) {
+            scrollState.scrollTo(0)
+        }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(palette.surfaceElevated)
-            .horizontalScroll(rememberScrollState())
+            .horizontalScroll(scrollState)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -430,9 +456,10 @@ private fun SampleBar(
         if (localFileLabel != null) {
             PlaygroundChip(
                 label = "File: $localFileLabel",
-                selected = true,
+                selected = activeSample == null,
                 palette = palette,
-                onClick = {},
+                onClick = onSelectLocalFile,
+                modifier = Modifier.widthIn(max = 220.dp),
             )
         }
         samples.forEach { sample ->

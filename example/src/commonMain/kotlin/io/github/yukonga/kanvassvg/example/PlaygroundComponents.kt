@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +41,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -67,7 +69,11 @@ internal fun PlaygroundChip(
             .clip(shape)
             .background(bg)
             .border(1.dp, border, shape)
-            .clickable(onClick = onClick)
+            .selectable(
+                selected = selected,
+                role = Role.Tab,
+                onClick = onClick,
+            )
             .padding(horizontal = 11.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -680,7 +686,7 @@ internal fun RenderOptionsPanel(
                 listOf("240" to "160", "480" to "320", "640" to "400").forEach { (w, h) ->
                     PlaygroundChip(
                         label = "${w}×$h",
-                        selected = config.viewportWidthText == w && config.viewportHeightText == h,
+                        selected = config.viewportWidthText.trim() == w && config.viewportHeightText.trim() == h,
                         palette = palette,
                         onClick = { onConfigChange(config.copy(viewportWidthText = w, viewportHeightText = h)) },
                     )
@@ -712,7 +718,7 @@ internal fun RenderOptionsPanel(
                     suggestedFragments.forEach { frag ->
                         PlaygroundChip(
                             label = if (frag.isEmpty()) "Full SVG" else "#$frag",
-                            selected = config.fragment == frag,
+                            selected = config.fragment.trim() == frag,
                             palette = palette,
                             onClick = { onConfigChange(config.copy(fragment = frag)) },
                         )
@@ -754,7 +760,7 @@ internal fun RenderOptionsPanel(
                     suggestedCssPresets.forEach { preset ->
                         PlaygroundChip(
                             label = preset.label,
-                            selected = config.additionalCss == preset.css,
+                            selected = config.additionalCss.trim() == preset.css,
                             palette = palette,
                             onClick = { onConfigChange(config.copy(additionalCss = preset.css)) },
                         )
