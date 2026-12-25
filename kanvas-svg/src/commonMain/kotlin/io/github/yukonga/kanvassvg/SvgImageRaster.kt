@@ -3,35 +3,39 @@ package io.github.yukonga.kanvassvg
 import androidx.compose.ui.graphics.ImageBitmap
 
 /** Rendered pixels and layout dimensions in CSS pixels. */
-class SvgImageRaster internal constructor(val bitmap: ImageBitmap, val width: Int, val height: Int)
+public class SvgImageRaster internal constructor(
+    public val bitmap: ImageBitmap,
+    public val width: Int,
+    public val height: Int,
+)
 
 /** Encoded resource bytes and their MIME type, such as `image/png`, `image/svg+xml`, or `application/vnd.iccprofile`. */
-class SvgImageResource(val mediaType: String, val bytes: ByteArray)
+public class SvgImageResource(public val mediaType: String, public val bytes: ByteArray)
 
 /** Supplies images, SVG definitions, ICC color profiles, and CSS font resources from caller-approved sources. KanvasSVG performs no file or network I/O. */
-fun interface SvgImageResolver {
+public fun interface SvgImageResolver {
     /** Receives the reference resolved against its base URI, with the fragment stripped. Return null if unavailable. */
-    fun resolve(href: String): SvgImageResource?
+    public fun resolve(href: String): SvgImageResource?
 }
 
 /** Caller-supplied options and resources for a static SVG render. */
-class SvgRenderOptions(
-    val viewportWidth: Int? = null,
-    val viewportHeight: Int? = null,
-    val darkMode: Boolean = false,
-    val fragment: String? = null,
-    val imageResolver: SvgImageResolver? = null,
-    val fontResolver: SvgFontResolver? = null,
+public class SvgRenderOptions(
+    public val viewportWidth: Int? = null,
+    public val viewportHeight: Int? = null,
+    public val darkMode: Boolean = false,
+    public val fragment: String? = null,
+    public val imageResolver: SvgImageResolver? = null,
+    public val fontResolver: SvgFontResolver? = null,
     /** Returns CSS for a caller-approved reference. Nested imports are relative to their referring stylesheet. */
-    val styleSheetLoader: ((String) -> String?)? = null,
+    public val styleSheetLoader: ((String) -> String?)? = null,
     /** CSS appended to the root document's author stylesheets. */
-    val additionalCss: String? = null,
+    public val additionalCss: String? = null,
     /** Font family inherited by the document when it supplies none. Use `serif` for the AndroidSVG default. */
-    val defaultFontFamily: String? = null,
+    public val defaultFontFamily: String? = null,
 )
 
 /** An immutable parsed SVG that can be rasterized repeatedly without reparsing the root XML. */
-class ParsedSvgDocument internal constructor(
+public class ParsedSvgDocument internal constructor(
     private val document: SvgDocument,
     private val maxBytes: Int,
     private val input: SvgInput,
@@ -42,7 +46,7 @@ class ParsedSvgDocument internal constructor(
      * are scoped to this call. For [SvgInput.Readme], external resource callbacks and additional CSS are ignored.
      * Returns null if the render options or output exceed the supported limits.
      */
-    fun render(maxSide: Int, rasterSide: Int, options: SvgRenderOptions = SvgRenderOptions()): SvgImageRaster? {
+    public fun render(maxSide: Int, rasterSide: Int, options: SvgRenderOptions = SvgRenderOptions()): SvgImageRaster? {
         val width = options.viewportWidth
         val height = options.viewportHeight
         val viewport = if (width == null && height == null) null else {
@@ -67,11 +71,11 @@ class ParsedSvgDocument internal constructor(
  * Parses SVG, or SVGZ in [SvgInput.Static] mode. [maxBytes] bounds both the encoded input and inflated XML
  * and supplies the resource byte limits for each subsequent render. Returns null for malformed or rejected input.
  */
-fun parseSvgDocument(bytes: ByteArray, maxBytes: Int, input: SvgInput = SvgInput.Static): ParsedSvgDocument? =
+public fun parseSvgDocument(bytes: ByteArray, maxBytes: Int, input: SvgInput = SvgInput.Static): ParsedSvgDocument? =
     parseSvgInput(bytes, maxBytes, input)?.let { ParsedSvgDocument(it, maxBytes, input) }
 
 /** Rasterizes static SVG or SVGZ using caller-supplied options. Viewport dimensions are supplied as a pair. */
-fun renderSvgImage(
+public fun renderSvgImage(
     bytes: ByteArray,
     maxBytes: Int,
     maxSide: Int,
@@ -86,7 +90,7 @@ fun renderSvgImage(
  * [maxBytes] limits both the encoded input and the inflated SVGZ, [maxSide] limits each layout dimension, and [rasterSide]
  * caps the output bitmap's longest side. Returns null for malformed or rejected inputs.
  */
-fun renderSvgImage(
+public fun renderSvgImage(
     bytes: ByteArray,
     maxBytes: Int,
     maxSide: Int,
@@ -95,7 +99,7 @@ fun renderSvgImage(
 ): SvgImageRaster? = renderSvgRaster(bytes, maxBytes, maxSide, rasterSide, input)
 
 /** Rasterizes the document view selected by a fragment ID or `svgView(...)` expression. */
-fun renderSvgImage(
+public fun renderSvgImage(
     bytes: ByteArray,
     maxBytes: Int,
     maxSide: Int,
@@ -113,7 +117,7 @@ fun renderSvgImage(
  * the combined encoded resource bytes, and the combined decoded resource SVG XML bytes.
  * The resolver should bound its own reads.
  */
-fun renderSvgImage(
+public fun renderSvgImage(
     bytes: ByteArray,
     maxBytes: Int,
     maxSide: Int,
@@ -127,7 +131,7 @@ fun renderSvgImage(
  * media queries use this viewport. [rasterSide] independently caps the bitmap's longest side.
  * Each viewport dimension must be in `1..maxSide`.
  */
-fun renderSvgImage(
+public fun renderSvgImage(
     bytes: ByteArray,
     maxBytes: Int,
     maxSide: Int,
@@ -147,7 +151,7 @@ fun renderSvgImage(
 }
 
 /** Rasterizes static SVG with the caller's preferred color scheme for CSS media queries. */
-fun renderSvgImage(
+public fun renderSvgImage(
     bytes: ByteArray,
     maxBytes: Int,
     maxSide: Int,

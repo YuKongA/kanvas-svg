@@ -622,7 +622,7 @@ internal inline fun wrapSvgText(
                 SvgTextBreakClass.CjkHyphen, SvgTextBreakClass.CjkCenteredPunctuation,
                 SvgTextBreakClass.CjkPrefix, SvgTextBreakClass.CjkSuffix -> {
                     val tailored = lineBreak == "loose" || lineBreak == "normal" && classified == SvgTextBreakClass.CjkHyphen
-                    val useCjkRules = tailored && usesChineseOrJapaneseScript(style?.language)
+                    val useCjkRules = tailored && usesChineseOrJapaneseScript(style.language)
                     when {
                         useCjkRules -> SvgTextBreakClass.EastAsian
                         classified == SvgTextBreakClass.CjkPrefix -> SvgTextBreakClass.OpeningPunctuation

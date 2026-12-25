@@ -1,13 +1,13 @@
 package io.github.yukonga.kanvassvg
 
 /** Supplies encoded OpenType or TrueType fonts for SVG font family names. */
-fun interface SvgFontResolver {
+public fun interface SvgFontResolver {
     /**
      * Returns the face for [family], CSS [weight] from 1 to 1000, and [italic], or null if unavailable.
      * The decoded family name preserves its case from the SVG. Match family names without regard to case.
      * `requiredFonts` checks the regular face at weight 400. Bound any reads performed by the resolver.
      */
-    fun resolve(family: String, weight: Int, italic: Boolean): ByteArray?
+    public fun resolve(family: String, weight: Int, italic: Boolean): ByteArray?
 }
 
 private const val SVG_MAX_FONT_LOOKUPS = 256

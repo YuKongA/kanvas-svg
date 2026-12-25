@@ -104,7 +104,7 @@ internal data class SvgViewport(
 }
 
 /** Selects the SVG features accepted by the parser. */
-enum class SvgInput {
+public enum class SvgInput {
     /** Static SVG including stylesheets and supported embedded image data. */
     Static,
 

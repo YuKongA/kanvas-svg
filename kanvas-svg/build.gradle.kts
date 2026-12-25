@@ -6,8 +6,12 @@ plugins {
 }
 
 kotlin {
+    explicitApi()
     jvmToolchain(21)
     withSourcesJar(true)
+    compilerOptions {
+        freeCompilerArgs.add("-Xexpect-actual-classes")
+    }
 
     android {
         namespace = "io.github.yukonga.kanvassvg"
@@ -29,11 +33,9 @@ kotlin {
     macosArm64()
     js {
         browser { testTask { useKarma { useChromeHeadless() } } }
-        binaries.executable()
     }
     wasmJs {
         browser { testTask { useKarma { useChromeHeadless() } } }
-        binaries.executable()
     }
     applyDefaultHierarchyTemplate()
 
@@ -83,24 +85,24 @@ val referenceRoot = providers.gradleProperty("svgReferenceRoot")
 val referencePlan = providers.gradleProperty("svgReferencePlan")
 val referenceViewport = providers.gradleProperty("svgReferenceViewport")
 val referenceCaptures = providers.gradleProperty("svgReferenceCaptures")
+val rootDirLayout = rootProject.layout.projectDirectory
 tasks.register<JavaExec>("svgReferenceAudit") {
     group = "verification"
     description = "Compares local WPT or W3C SVG reference pairs, optionally using browser PNGs named <reference path>.png."
     val audit = layout.buildDirectory.file("reports/svg-reference-audit/results.tsv")
     dependsOn("desktopTestClasses")
-    val test = desktopTests.get()
-    classpath(test.testClassesDirs, test.classpath)
-    javaLauncher.set(test.javaLauncher)
+    classpath(desktopTests.map { it.testClassesDirs }, desktopTests.map { it.classpath })
+    javaLauncher.set(desktopTests.flatMap { it.javaLauncher })
     mainClass.set("io.github.yukonga.kanvassvg.SvgReferenceAuditKt")
     doFirst {
         val root = referenceRoot.orNull ?: error("Set -PsvgReferenceRoot to the local suite root")
         val plan = referencePlan.orNull ?: error("Set -PsvgReferencePlan to the inventory's TSV comparison plan")
-        args(file(root).absolutePath, file(plan).absolutePath, audit.get().asFile.absolutePath)
+        args(rootDirLayout.file(root).asFile.absolutePath, rootDirLayout.file(plan).asFile.absolutePath, audit.get().asFile.absolutePath)
         val viewport = referenceViewport.orNull
         viewport?.let { args(it) }
         referenceCaptures.orNull?.let {
             requireNotNull(viewport) { "Set -PsvgReferenceViewport to the browser capture viewport" }
-            args(file(it).absolutePath)
+            args(rootDirLayout.file(it).asFile.absolutePath)
         }
     }
 }

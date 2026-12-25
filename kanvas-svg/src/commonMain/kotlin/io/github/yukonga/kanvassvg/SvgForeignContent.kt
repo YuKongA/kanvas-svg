@@ -278,7 +278,7 @@ internal class SvgForeignContent(
             if (inlineWidth > 0f && inlineWidth + outerWidth > (band?.width ?: area.width)) flushInlineBoxes()
             var available = floats?.band(area, y, item.height + margins.height)
             while (available != null && available.bottom != null && inlineWidth + outerWidth > available.width) {
-                if (inlineWidth > 0f) flushInlineBoxes() else y = available.bottom ?: break
+                if (inlineWidth > 0f) flushInlineBoxes() else y = available.bottom
                 available = floats?.band(area, y, item.height + margins.height)
             }
             val shiftX = (available?.left ?: area.x) + inlineWidth - left
