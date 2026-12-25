@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.yukonga.kanvassvg.SvgInput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -61,8 +61,8 @@ internal fun KanvasSvgExampleAppInternal(
     modifier: Modifier = Modifier,
     onOpenFile: (() -> PlaygroundSource?)? = null,
 ) {
-    var activeSample by remember { mutableStateOf(SvgSampleCatalog.defaultSample) }
-    var source by remember {
+    var activeSample by remember { mutableStateOf<SvgSample?>(SvgSampleCatalog.defaultSample) }
+    var originalSource by remember {
         mutableStateOf<PlaygroundSource>(
             PlaygroundSource.Text(
                 label = SvgSampleCatalog.defaultSample.title,
@@ -70,6 +70,7 @@ internal fun KanvasSvgExampleAppInternal(
             ),
         )
     }
+    var source by remember { mutableStateOf(originalSource) }
     var config by remember {
         mutableStateOf(
             PlaygroundRenderConfig(
@@ -110,6 +111,7 @@ internal fun KanvasSvgExampleAppInternal(
     KanvasSvgPlaygroundContent(
         samples = SvgSampleCatalog.samples,
         activeSample = activeSample,
+        originalSourceLabel = originalSource.label,
         source = source,
         config = config,
         snapshot = snapshot,
@@ -117,8 +119,10 @@ internal fun KanvasSvgExampleAppInternal(
         appDarkTheme = appDarkTheme,
         onToggleAppTheme = { appDarkTheme = !appDarkTheme },
         onSelectSample = { sample ->
+            val nextSource = PlaygroundSource.Text(label = sample.title, xml = sample.svg)
             activeSample = sample
-            source = PlaygroundSource.Text(label = sample.title, xml = sample.svg)
+            originalSource = nextSource
+            source = nextSource
             config = config.copy(
                 inputMode = sample.defaultInput,
                 darkMode = sample.defaultDarkMode,
@@ -127,13 +131,18 @@ internal fun KanvasSvgExampleAppInternal(
             )
         },
         onXmlChange = { editedXml ->
-            source = PlaygroundSource.Text(label = "${activeSample.title} (edited)", xml = editedXml)
+            val editedLabel = if (editedXml == (originalSource as? PlaygroundSource.Text)?.xml) {
+                originalSource.label
+            } else {
+                "${originalSource.label} (edited)"
+            }
+            source = PlaygroundSource.Text(label = editedLabel, xml = editedXml)
         },
         onResetSample = {
-            source = PlaygroundSource.Text(label = activeSample.title, xml = activeSample.svg)
+            source = originalSource
             config = config.copy(
-                inputMode = activeSample.defaultInput,
-                darkMode = activeSample.defaultDarkMode,
+                inputMode = activeSample?.defaultInput ?: SvgInput.Static,
+                darkMode = activeSample?.defaultDarkMode ?: false,
                 viewportWidthText = "",
                 viewportHeightText = "",
                 fragment = "",
@@ -145,8 +154,13 @@ internal fun KanvasSvgExampleAppInternal(
             {
                 val loaded = loader()
                 if (loaded != null) {
+                    activeSample = null
+                    originalSource = loaded
                     source = loaded
-                    config = config.copy(fragment = "")
+                    config = config.copy(
+                        fragment = "",
+                        additionalCss = "",
+                    )
                 }
             }
         },
@@ -157,7 +171,8 @@ internal fun KanvasSvgExampleAppInternal(
 @Composable
 internal fun KanvasSvgPlaygroundContent(
     samples: List<SvgSample>,
-    activeSample: SvgSample,
+    activeSample: SvgSample?,
+    originalSourceLabel: String,
     source: PlaygroundSource,
     config: PlaygroundRenderConfig,
     snapshot: PlaygroundRenderSnapshot?,
@@ -181,7 +196,7 @@ internal fun KanvasSvgPlaygroundContent(
             .background(palette.background),
     ) {
         PlaygroundHeader(
-            activeSample = activeSample,
+            subtitle = activeSample?.description ?: "Local file: $originalSourceLabel",
             appDarkTheme = appDarkTheme,
             palette = palette,
             onToggleAppTheme = onToggleAppTheme,
@@ -191,6 +206,7 @@ internal fun KanvasSvgPlaygroundContent(
         SampleBar(
             samples = samples,
             activeSample = activeSample,
+            localFileLabel = if (activeSample == null) originalSourceLabel else null,
             palette = palette,
             onSelectSample = onSelectSample,
         )
@@ -335,7 +351,7 @@ internal fun KanvasSvgPlaygroundContent(
 
 @Composable
 private fun PlaygroundHeader(
-    activeSample: SvgSample,
+    subtitle: String,
     appDarkTheme: Boolean,
     palette: PlaygroundPalette,
     onToggleAppTheme: () -> Unit,
@@ -363,7 +379,7 @@ private fun PlaygroundHeader(
                 ),
             )
             BasicText(
-                text = activeSample.description,
+                text = subtitle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = TextStyle(
@@ -396,7 +412,8 @@ private fun PlaygroundHeader(
 @Composable
 private fun SampleBar(
     samples: List<SvgSample>,
-    activeSample: SvgSample,
+    activeSample: SvgSample?,
+    localFileLabel: String?,
     palette: PlaygroundPalette,
     onSelectSample: (SvgSample) -> Unit,
 ) {
@@ -410,10 +427,18 @@ private fun SampleBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         SectionLabel("SAMPLES", palette, modifier = Modifier.padding(end = 4.dp))
+        if (localFileLabel != null) {
+            PlaygroundChip(
+                label = "File: $localFileLabel",
+                selected = true,
+                palette = palette,
+                onClick = {},
+            )
+        }
         samples.forEach { sample ->
             PlaygroundChip(
                 label = sample.title,
-                selected = sample.id == activeSample.id,
+                selected = sample.id == activeSample?.id,
                 palette = palette,
                 onClick = { onSelectSample(sample) },
             )

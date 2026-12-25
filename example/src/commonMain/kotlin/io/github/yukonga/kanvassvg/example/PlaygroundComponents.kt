@@ -527,7 +527,7 @@ private fun MetricItem(
 @Composable
 internal fun RenderOptionsPanel(
     config: PlaygroundRenderConfig,
-    activeSample: SvgSample,
+    activeSample: SvgSample?,
     palette: PlaygroundPalette,
     onConfigChange: (PlaygroundRenderConfig) -> Unit,
     modifier: Modifier = Modifier,
@@ -703,12 +703,13 @@ internal fun RenderOptionsPanel(
                 palette = palette,
                 monospace = true,
             )
-            if (activeSample.suggestedFragments.isNotEmpty()) {
+            val suggestedFragments = activeSample?.suggestedFragments.orEmpty()
+            if (suggestedFragments.isNotEmpty()) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    activeSample.suggestedFragments.forEach { frag ->
+                    suggestedFragments.forEach { frag ->
                         PlaygroundChip(
                             label = if (frag.isEmpty()) "Full SVG" else "#$frag",
                             selected = config.fragment == frag,
@@ -744,12 +745,13 @@ internal fun RenderOptionsPanel(
                 monospace = true,
                 modifier = Modifier.height(78.dp),
             )
-            if (activeSample.suggestedCssPresets.isNotEmpty()) {
+            val suggestedCssPresets = activeSample?.suggestedCssPresets.orEmpty()
+            if (suggestedCssPresets.isNotEmpty()) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    activeSample.suggestedCssPresets.forEach { preset ->
+                    suggestedCssPresets.forEach { preset ->
                         PlaygroundChip(
                             label = preset.label,
                             selected = config.additionalCss == preset.css,
