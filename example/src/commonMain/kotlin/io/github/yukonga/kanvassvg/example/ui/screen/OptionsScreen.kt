@@ -110,7 +110,6 @@ internal fun OptionsScreen(
         parseViewportInput(config.viewportWidthText, config.viewportHeightText)
     }
 
-    val renderModeItems = remember { RenderMode.entries.map { it.label } }
     val inputModeItems = remember { SvgInput.entries.map { it.name } }
     val maxBytesItems = remember { MaxBytesMiBOptions.map { "$it MiB" } }
     val scaleItems = remember { ScaleOptions.map { "${it.toInt()}x" } }
@@ -134,11 +133,9 @@ internal fun OptionsScreen(
             renderMode = config.renderMode,
             maxRasterScale = config.maxRasterScale,
             maxRasterSide = config.maxRasterSide,
-            renderModeItems = renderModeItems,
             scaleItems = scaleItems,
             sideItems = sideItems,
             pageBackdrop = pageBackdrop,
-            onRenderModeChange = { onConfigChange(config.copy(renderMode = it)) },
             onMaxRasterScaleChange = { onConfigChange(config.copy(maxRasterScale = it)) },
             onMaxRasterSideChange = { onConfigChange(config.copy(maxRasterSide = it)) },
             bottomPadding = bottom,
@@ -327,28 +324,14 @@ private fun RenderingCard(
     renderMode: RenderMode,
     maxRasterScale: Float,
     maxRasterSide: Int,
-    renderModeItems: List<String>,
     scaleItems: List<String>,
     sideItems: List<String>,
     pageBackdrop: LayerBackdrop?,
-    onRenderModeChange: (RenderMode) -> Unit,
     onMaxRasterScaleChange: (Float) -> Unit,
     onMaxRasterSideChange: (Int) -> Unit,
     bottomPadding: Dp,
 ) {
     OptionsCard(bottomPadding = bottomPadding) {
-        GlassDropdownPreference(
-            title = "Render Mode",
-            summary = if (renderMode == RenderMode.GpuDirect) {
-                "Direct vector drawing onto Compose GPU Canvas"
-            } else {
-                "Offscreen ImageBitmap rasterization"
-            },
-            items = renderModeItems,
-            selectedIndex = renderMode.ordinal,
-            onSelectedIndexChange = { onRenderModeChange(RenderMode.entries[it]) },
-            backdrop = pageBackdrop,
-        )
         AnimatedVisibility(
             visible = renderMode == RenderMode.Raster,
             enter = fadeIn() + expandVertically(),

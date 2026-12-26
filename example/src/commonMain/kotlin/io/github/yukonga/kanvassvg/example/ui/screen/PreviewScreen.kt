@@ -83,6 +83,7 @@ import io.github.yukonga.kanvassvg.example.PreviewBackground
 import io.github.yukonga.kanvassvg.example.RenderMode
 import io.github.yukonga.kanvassvg.example.SvgSample
 import io.github.yukonga.kanvassvg.example.ZoomMode
+import io.github.yukonga.kanvassvg.example.formatDurationMs
 import io.github.yukonga.kanvassvg.example.formatMetricFloat
 import io.github.yukonga.kanvassvg.example.formatOneDecimal
 import io.github.yukonga.kanvassvg.example.ui.component.AdaptivePlaygroundTopBar
@@ -153,6 +154,7 @@ internal fun PreviewScreen(
     val backdrop = rememberBlurBackdrop()
     var showSampleSheet by rememberSaveable { mutableStateOf(false) }
     var directDrawMs by remember(snapshot) { mutableDoubleStateOf(0.0) }
+    var directDrawReplayed by remember(snapshot) { mutableStateOf(false) }
     var directDrawFailure by remember(snapshot) { mutableStateOf<SvgResult.Failure?>(null) }
     val activeSampleKey = activeSample?.id ?: "local:${localFileLabel ?: originalSourceLabel}"
     val stageTouchGuard = LocalStageTouchGuard.current
@@ -218,8 +220,9 @@ internal fun PreviewScreen(
                                     zoomMode = config.zoomMode,
                                     stageHeight = 380.dp,
                                     directDrawFailure = directDrawFailure,
-                                    onDirectDrawMetrics = { ms, failure ->
+                                    onDirectDrawMetrics = { ms, replayed, failure ->
                                         directDrawMs = ms
+                                        directDrawReplayed = replayed
                                         directDrawFailure = failure
                                     },
                                     onRenderModeChange = { onConfigChange(config.copy(renderMode = it)) },
@@ -250,6 +253,7 @@ internal fun PreviewScreen(
                                     inputModeLabel = config.inputMode.name,
                                     renderModeLabel = config.renderMode.label,
                                     directDrawMs = directDrawMs,
+                                    directDrawReplayed = directDrawReplayed,
                                     directDrawFailure = directDrawFailure,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -276,8 +280,9 @@ internal fun PreviewScreen(
                             zoomMode = config.zoomMode,
                             stageHeight = 256.dp,
                             directDrawFailure = directDrawFailure,
-                            onDirectDrawMetrics = { ms, failure ->
+                            onDirectDrawMetrics = { ms, replayed, failure ->
                                 directDrawMs = ms
+                                directDrawReplayed = replayed
                                 directDrawFailure = failure
                             },
                             onRenderModeChange = { onConfigChange(config.copy(renderMode = it)) },
@@ -316,6 +321,7 @@ internal fun PreviewScreen(
                             inputModeLabel = config.inputMode.name,
                             renderModeLabel = config.renderMode.label,
                             directDrawMs = directDrawMs,
+                            directDrawReplayed = directDrawReplayed,
                             directDrawFailure = directDrawFailure,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -465,7 +471,7 @@ private fun SvgHeroStageSection(
     zoomMode: ZoomMode,
     stageHeight: Dp,
     directDrawFailure: SvgResult.Failure?,
-    onDirectDrawMetrics: (Double, SvgResult.Failure?) -> Unit,
+    onDirectDrawMetrics: (Double, Boolean, SvgResult.Failure?) -> Unit,
     onRenderModeChange: (RenderMode) -> Unit,
     onBackgroundChange: (PreviewBackground) -> Unit,
     onZoomModeChange: (ZoomMode) -> Unit,
@@ -487,6 +493,7 @@ private fun SvgHeroStageSection(
     val currentHasContent by rememberUpdatedState(hasContent)
     val currentOnDirectDrawMetrics by rememberUpdatedState(onDirectDrawMetrics)
     val stageTouchGuard = LocalStageTouchGuard.current
+    val recordedDisplayListKeys = remember(snapshot?.document) { LinkedHashSet<Any>() }
 
     LaunchedEffect(sampleKey, zoomMode) {
         interactiveScale = 1f
@@ -640,9 +647,19 @@ private fun SvgHeroStageSection(
                         }
                         val elapsedMs = mark.elapsedNow().toDouble(DurationUnit.MILLISECONDS)
                         val drawFailure = outcome as? SvgResult.Failure
+                        val displayKey = Triple(directOptions, baseW.toBits(), baseH.toBits())
+                        val wasPreviouslyRecorded = displayKey in recordedDisplayListKeys
+                        if (drawFailure == null) {
+                            recordedDisplayListKeys.remove(displayKey)
+                            recordedDisplayListKeys.add(displayKey)
+                            while (recordedDisplayListKeys.size > 4) {
+                                recordedDisplayListKeys.remove(recordedDisplayListKeys.first())
+                            }
+                        }
                         if (!drawMetricsRecorded[0] || drawFailure != null) {
                             drawMetricsRecorded[0] = true
-                            currentOnDirectDrawMetrics(elapsedMs, drawFailure)
+                            val replayed = wasPreviouslyRecorded && elapsedMs < 1.0
+                            currentOnDirectDrawMetrics(elapsedMs, replayed, drawFailure)
                         }
                     }
                 }
@@ -942,6 +959,7 @@ private fun RenderStatusCard(
     inputModeLabel: String,
     renderModeLabel: String,
     directDrawMs: Double,
+    directDrawReplayed: Boolean,
     directDrawFailure: SvgResult.Failure?,
     modifier: Modifier = Modifier,
 ) {
@@ -1069,13 +1087,17 @@ private fun RenderStatusCard(
                 ) {
                     PipelineMetricColumn(
                         label = "Parse",
-                        value = "${formatOneDecimal(snapshot.parseDurationMs)} ms",
+                        value = formatDurationMs(snapshot.parseDurationMs),
                         dotColor = parseColor,
                         modifier = Modifier.weight(1f),
                     )
                     PipelineMetricColumn(
-                        label = if (snapshot.renderMode == RenderMode.GpuDirect) "Draw" else "Render",
-                        value = "${formatOneDecimal(effectiveRenderMs)} ms",
+                        label = when {
+                            snapshot.renderMode != RenderMode.GpuDirect -> "Render"
+                            directDrawReplayed -> "Replay (CPU)"
+                            else -> "Record (CPU)"
+                        },
+                        value = formatDurationMs(effectiveRenderMs),
                         dotColor = renderColor,
                         modifier = Modifier.weight(1f),
                     )

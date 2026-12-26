@@ -308,6 +308,15 @@ internal fun formatOneDecimal(value: Double): String {
     return "$whole.$frac"
 }
 
+internal fun formatDurationMs(valueMs: Double): String {
+    if (valueMs <= 0.0) return "0 µs"
+    if (valueMs < 0.1) {
+        val micros = kotlin.math.round(valueMs * 1000.0).toLong().coerceAtLeast(1L)
+        return "$micros µs"
+    }
+    return "${formatOneDecimal(valueMs)} ms"
+}
+
 internal fun formatMetricFloat(value: Float): String {
     val rounded = kotlin.math.round(value)
     return if (kotlin.math.abs(value - rounded) < 0.05f) {
