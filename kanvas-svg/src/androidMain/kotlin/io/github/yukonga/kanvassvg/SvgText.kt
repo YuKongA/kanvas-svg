@@ -343,6 +343,7 @@ private class SvgTextLayout(
     private val fragments = ArrayList<TextFragment>()
     private lateinit var rootScope: TextScope
     private var hasBidiScopes = false
+    private var hasTabs = false
     private val fonts = HashMap<TextFont, Paint>()
     private val nativeFontProbes by lazy { HashMap<Pair<TextFont, SvgFontFamily>, Paint?>() }
     private val manualTrackingFonts by lazy { HashMap<TextFont, Paint>() }
@@ -395,11 +396,20 @@ private class SvgTextLayout(
             chunks.add(TextChunk(from, pieces.size, origin, paragraphRtl))
             first = end
         }
-        for (adjustment in adjustments) adjustment.apply(pieces)
         val overflow = if (area == null) style["text-overflow"] else null
         val clipWidth = wrapWidth?.takeIf { overflow == "clip" || overflow == "ellipsis" }
         val ellipsize = overflow == "ellipsis"
-        val width = wrapWidth?.takeIf(Float::isFinite) ?: return draw(units, pieces, chunks, clipWidth, ellipsize)
+        val width = wrapWidth?.takeIf(Float::isFinite)
+        if (hasTabs) {
+            for (chunkIndex in chunks.indices) {
+                val indent = if (area == null && chunkIndex == 0 && width != null) {
+                    svgLength(style["text-indent"], width, viewport = viewport)
+                } else 0f
+                resolveTabs(pieces, chunks[chunkIndex], indent)
+            }
+        }
+        for (adjustment in adjustments) adjustment.apply(pieces)
+        if (width == null) return draw(units, pieces, chunks, clipWidth, ellipsize)
         val breakClass = svgTextBreakClassifier(text)
         val inlineFlow = inlineLayout?.lineSpace?.let { lineSpace ->
             SvgInlineLineFlow(lineSpace, wrapLineAdvance) { start, end ->
@@ -455,10 +465,12 @@ private class SvgTextLayout(
                         (chunkIndex == chunks.lastIndex || chunks[chunkIndex + 1].origin.lineAdvance != null)
                     val lineIndent = if (start == chunk.first) indent else 0f
                     val position = inlineFlow?.position
-                    add(TextChunk(start, stop, chunk.origin, chunk.paragraphRtl, wrapped = start != chunk.first, alignmentEnd = alignmentEnd,
+                    val lineChunk = TextChunk(start, stop, chunk.origin, chunk.paragraphRtl, wrapped = start != chunk.first, alignmentEnd = alignmentEnd,
                         trailingSpaceLimit = ((position?.width ?: width) - lineIndent).takeIf { conditionalHang }, indent = lineIndent,
                         inlinePosition = position,
-                    ))
+                    )
+                    if (hasTabs && lineChunk.wrapped) resolveTabs(pieces, lineChunk, lineIndent)
+                    add(lineChunk)
                 }
             }
         }
@@ -641,7 +653,7 @@ private class SvgTextLayout(
                     pendingSpace = scope
                 }
                 '\t'.code -> if (discard) Unit else if (scope.preserveSpace) {
-                    repeat(svgTabSpaceCount(scope.style)) { appendSpace(scope) }
+                    appendTab(scope)
                 } else if (pendingLineAdvance == null && text.isNotEmpty() && pendingSpace == null && text.last() != ' ') {
                     pendingSpace = scope
                 }
@@ -671,6 +683,12 @@ private class SvgTextLayout(
         append(' '.code, scope)
     }
 
+    private fun appendTab(scope: TextScope) {
+        flushSpace()
+        hasTabs = true
+        append(' '.code, scope, tab = true)
+    }
+
     private fun flushSpace(next: String? = null, offset: Int = 0) {
         val scope = pendingSpace ?: return
         val segmentBreak = pendingSegmentBreak
@@ -680,7 +698,7 @@ private class SvgTextLayout(
         append(' '.code, scope)
     }
 
-    private fun append(codePoint: Int, scope: TextScope) {
+    private fun append(codePoint: Int, scope: TextScope, tab: Boolean = false) {
         require(characters.size < MAX_TEXT_CHARACTERS) { "SVG text exceeds its character limit" }
         var x = Float.NaN
         var y = Float.NaN
@@ -726,6 +744,7 @@ private class SvgTextLayout(
             dy = if (dy.isNaN()) 0f else dy,
             rotate = if (rotate.isNaN()) 0f else rotate % 360f,
             lineAdvance = pendingLineAdvance,
+            tab = tab,
         ))
         pendingLineAdvance = null
         text.appendCodePoint(codePoint)
@@ -813,7 +832,7 @@ private class SvgTextLayout(
             val spacing = scope.onPath != null || scope.letterSpacing != 0f || scope.kerning != 0f || wordSpacing != 0f ||
                 scope.adjustment?.needsGlyphSpacing == true
             val splitVertical = sideways && (scope.upright || scope.mixed)
-            var split = characters[start].rotate != 0f || spacing || wrapWidth != null || splitVertical || scope.inverted
+            var split = characters[start].rotate != 0f || spacing || wrapWidth != null || hasTabs || splitVertical || scope.inverted
             if (start >= scopeEnd) {
                 scopeEnd = start + 1
                 while (scopeEnd < end && characters[scopeEnd].scope === scope && levelAt(scopeEnd) == level) scopeEnd++
@@ -922,6 +941,24 @@ private class SvgTextLayout(
             }
         }
         return if (plaintext) bidi?.baseIsLeftToRight()?.not() ?: false else null
+    }
+
+    private fun resolveTabs(pieces: List<TextPiece>, chunk: TextChunk, indent: Float) {
+        var lineOffset = indent
+        for (index in chunk.first until chunk.after) {
+            val piece = pieces[index]
+            if (piece.character.tab) {
+                val scope = piece.character.scope
+                val chAdvance = scope.paint.measureText("0").takeIf { it > 0f } ?: (scope.fontSize * 0.5f)
+                piece.width = svgTabAdvance(
+                    lineOffset, scope.style, piece.glyphWidth, chAdvance,
+                    scope.font.letterSpacing, scope.font.wordSpacing, viewport,
+                )
+                piece.spacing = 0f
+                piece.gapAfter = 0f
+            }
+            lineOffset += piece.advance
+        }
     }
 
     private fun areaBaselines(area: SvgTextArea, pieces: List<TextPiece>, lines: List<TextChunk>): FloatArray = area.baselines(
@@ -1264,6 +1301,7 @@ private class TextCharacter(
     val dy: Float,
     val rotate: Float,
     val lineAdvance: Float?,
+    val tab: Boolean = false,
 ) {
     var alternate: List<SvgFontReference>? = null
     var alternateEnd = 0

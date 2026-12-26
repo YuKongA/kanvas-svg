@@ -800,14 +800,32 @@ internal fun svgTextTransform(text: String, style: SvgStyle, afterWordBoundary: 
     else -> text
 }
 
-internal fun svgTabSpaceCount(style: SvgStyle): Int {
-    if (!style.hasDeclared("tab-size")) return 1
-    val raw = style["tab-size"]?.trim() ?: return 1
-    val count = cssNumericValue(raw)
-    if (count != null) return count.toInt().coerceIn(0, 32)
-    val fontSize = svgLength(style["font-size"], 16f, 16f).coerceAtLeast(1f)
-    val px = svgLength(raw, fontSize, 0f, fontSize)
-    return (px / (fontSize * 0.5f)).toInt().coerceIn(0, 32)
+// CSS Text 3 §4.1.2 & §4.1.3: preserved U+0009 tabs advance to the next tab stop (multiple of tab-size
+// from the start of the line). If the distance is less than 0.5ch, advance to the subsequent tab stop.
+internal fun svgTabAdvance(
+    lineOffset: Float,
+    style: SvgStyle,
+    spaceAdvance: Float,
+    chAdvance: Float,
+    letterSpacing: Float,
+    wordSpacing: Float,
+    viewport: SvgViewport? = null,
+): Float {
+    val raw = style["tab-size"]?.trim() ?: "8"
+    val number = cssNumericValue(raw)
+    val tabWidth = if (number != null) {
+        (number * (spaceAdvance + letterSpacing + wordSpacing)).toFloat()
+    } else {
+        val fontSize = svgLength(style["font-size"], 16f, 16f)
+        svgLength(raw, fontSize, 0f, fontSize, viewport)
+    }
+    if (!tabWidth.isFinite() || tabWidth <= 0f) return 0f
+    val position = lineOffset.coerceAtLeast(0f)
+    val nextStop = (kotlin.math.floor((position / tabWidth).toDouble()) + 1.0) * tabWidth
+    var shift = (nextStop - position).toFloat()
+    val threshold = chAdvance * 0.5f
+    if (threshold > 0f && shift < threshold) shift += tabWidth
+    return shift
 }
 
 internal fun svgFontStretchPercent(value: String?): Float = when (value?.lowercase()) {

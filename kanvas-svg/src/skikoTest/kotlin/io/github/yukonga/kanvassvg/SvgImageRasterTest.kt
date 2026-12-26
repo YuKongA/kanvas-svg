@@ -3676,7 +3676,7 @@ class SvgImageRasterTest {
         compare("text-wrap-mode:wrap", "pre-wrap", attrs = "white-space='pre'")
         compare("white-space:pre;white-space:preserve collapse", "pre")
         compare("white-space:preserve-breaks nowrap", "pre", expectedText = "A B&#10;C")
-        compare("white-space:nowrap preserve-spaces", "pre", "A&#9;&#10;B", "A  B")
+        compare("white-space:nowrap preserve-spaces", "pre", "A&#9;&#10;B", "A&#9; B")
         compare("white-space:nowrap break-spaces", "pre")
         compare("white-space-collapse:discard", "pre", expectedText = "ABC")
     }

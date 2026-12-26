@@ -46,6 +46,7 @@ private class SkikoTextLayout(
     private val fragments = ArrayList<TextFragment>()
     private lateinit var rootScope: TextScope
     private var hasBidiScopes = false
+    private var hasTabs = false
     private val fonts = HashMap<SkikoTextFont, Font>()
     private var nativeFontProbes: MutableMap<Pair<SkikoTextFont, SvgFontFamily>, Font?>? = null
     private val centralBaselines = HashMap<Font, Float>()
@@ -107,8 +108,16 @@ private class SkikoTextLayout(
                     first = end
                 }
             }
-            for (adjustment in adjustments) adjustment.apply(pieces)
             val width = wrapWidth?.takeIf(Float::isFinite)
+            if (hasTabs) {
+                for (chunkIndex in chunks.indices) {
+                    val indent = if (area == null && chunkIndex == 0 && width != null) {
+                        svgLength(style["text-indent"], width, viewport = viewport)
+                    } else 0f
+                    resolveTabs(pieces, chunks[chunkIndex], indent)
+                }
+            }
+            for (adjustment in adjustments) adjustment.apply(pieces)
             val inlineFlow = inlineLayout?.lineSpace?.let { lineSpace ->
                 SvgInlineLineFlow(lineSpace, wrapLineAdvance) { start, end ->
                     var ascent = wrapAscent
@@ -164,10 +173,12 @@ private class SkikoTextLayout(
                             (chunkIndex == chunks.lastIndex || chunks[chunkIndex + 1].origin.lineAdvance != null)
                         val lineIndent = if (start == chunk.first) indent else 0f
                         val position = inlineFlow?.position
-                        add(TextChunk(start, stop, chunk.origin, chunk.paragraphRtl, wrapped = start != chunk.first, alignmentEnd = alignmentEnd,
+                        val lineChunk = TextChunk(start, stop, chunk.origin, chunk.paragraphRtl, wrapped = start != chunk.first, alignmentEnd = alignmentEnd,
                             trailingSpaceLimit = ((position?.width ?: width) - lineIndent).takeIf { conditionalHang }, indent = lineIndent,
                             inlinePosition = position,
-                        ))
+                        )
+                        if (hasTabs && lineChunk.wrapped) resolveTabs(pieces, lineChunk, lineIndent)
+                        add(lineChunk)
                     }
                 }
             }
@@ -349,7 +360,7 @@ private class SkikoTextLayout(
                     pendingSpace = scope
                 }
                 '\t' -> if (discard) Unit else if (scope.preserveSpace) {
-                    repeat(svgTabSpaceCount(scope.style)) { appendSpace(scope) }
+                    appendTab(scope)
                 } else if (pendingLineAdvance == null && text.isNotEmpty() && pendingSpace == null && text.last() != ' ') {
                     pendingSpace = scope
                 }
@@ -378,7 +389,14 @@ private class SkikoTextLayout(
 
     private fun appendSpace(scope: TextScope) {
         flushSpace()
-        appendCharacter(scope, true)
+        appendCharacter(scope, space = true)
+        text.append(' ')
+    }
+
+    private fun appendTab(scope: TextScope) {
+        flushSpace()
+        hasTabs = true
+        appendCharacter(scope, space = true, tab = true)
         text.append(' ')
     }
 
@@ -388,11 +406,11 @@ private class SkikoTextLayout(
         pendingSpace = null
         pendingSegmentBreak = false
         if (segmentBreak && next != null && svgJoinsCollapsedSegmentBreak(text, next, offset, scope.style.language)) return
-        appendCharacter(scope, true)
+        appendCharacter(scope, space = true)
         text.append(' ')
     }
 
-    private fun appendCharacter(scope: TextScope, space: Boolean) {
+    private fun appendCharacter(scope: TextScope, space: Boolean, tab: Boolean = false) {
         require(characters.size < MAX_TEXT_CHARACTERS) { "SVG text exceeds its character limit" }
         var x = Float.NaN
         var y = Float.NaN
@@ -430,7 +448,7 @@ private class SkikoTextLayout(
         characters.add(TextCharacter(
             text.length, scope, x, if (scope.onPath == null) y else Float.NaN,
             if (dx.isNaN()) 0f else dx, if (dy.isNaN()) 0f else dy,
-            if (rotate.isNaN()) 0f else rotate % 360f, space, pendingLineAdvance,
+            if (rotate.isNaN()) 0f else rotate % 360f, space, pendingLineAdvance, tab,
         ))
         pendingLineAdvance = null
     }
@@ -548,7 +566,7 @@ private class SkikoTextLayout(
             var disableLigatures = font.letterSpacing != 0f
             var split = character.rotate != 0f || scope.onPath != null || font.letterSpacing != 0f ||
                 font.wordSpacing != 0f || (font.kerning ?: 0f) != 0f || scope.adjustment?.needsGlyphSpacing == true ||
-                wrapWidth != null || sideways && (scope.upright || scope.mixed || scope.inverted)
+                wrapWidth != null || hasTabs || sideways && (scope.upright || scope.mixed || scope.inverted)
             val upright = sideways && (scope.upright || scope.mixed && isMixedVerticalUpright(text, character.offset))
             val alternate = character.alternate
             var after = scopeEnd
@@ -670,6 +688,24 @@ private class SkikoTextLayout(
             adjustment = adjustment.parent
         }
         pieces.add(piece)
+    }
+
+    private fun resolveTabs(pieces: List<TextPiece>, chunk: TextChunk, indent: Float) {
+        var lineOffset = indent
+        for (index in chunk.first until chunk.after) {
+            val piece = pieces[index]
+            if (piece.character.tab) {
+                val scope = piece.character.scope
+                val chAdvance = scope.nativeFont.measureTextWidth("0").takeIf { it > 0f } ?: (scope.usedSize * 0.5f)
+                piece.width = svgTabAdvance(
+                    lineOffset, scope.style, piece.glyphWidth, chAdvance,
+                    scope.font.letterSpacing, scope.font.wordSpacing, viewport,
+                )
+                piece.spacing = 0f
+                piece.gapAfter = 0f
+            }
+            lineOffset += piece.advance
+        }
     }
 
     private fun characterAt(offset: Int, first: Int, end: Int): Int {
@@ -952,7 +988,7 @@ private class TextScope(
 private class TextCharacter(
     val offset: Int, var scope: TextScope, val x: Float, val y: Float,
     val dx: Float, val dy: Float, val rotate: Float, val space: Boolean,
-    val lineAdvance: Float?,
+    val lineAdvance: Float?, val tab: Boolean = false,
 ) {
     var alternate: List<SvgFontReference>? = null
     var alternateEnd = 0

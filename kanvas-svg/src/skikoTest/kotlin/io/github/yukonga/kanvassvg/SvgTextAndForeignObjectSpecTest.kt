@@ -57,6 +57,32 @@ class SvgTextAndForeignObjectSpecTest {
     }
 
     @Test
+    fun cssText3TabStopsDefaultTo8AndAlignColumnsAndLengths() = svgRasterTest {
+        val pixels = render("""
+            <defs>
+                <font horiz-adv-x="500"><font-face font-family="TabFont" units-per-em="1000"/>
+                    <glyph unicode="A" d="M0 0 H500 V800 H0 Z"/>
+                    <glyph unicode=" " horiz-adv-x="250"/>
+                </font>
+            </defs>
+            <text x="0" y="10" font-family="TabFont" font-size="10" fill="red" style="white-space: pre">&#9;A</text>
+            <text x="0" y="20" font-family="TabFont" font-size="10" fill="lime" style="white-space: pre; tab-size: 20px">A&#9;A</text>
+            <text x="0" y="30" font-family="TabFont" font-size="10" fill="blue" style="white-space: pre; tab-size: 20px">AA&#9;A</text>
+            <text x="0" y="40" font-family="TabFont" font-size="10" fill="red" style="white-space: pre; tab-size: 0">&#9;A</text>
+        """, width = 40, height = 44)
+        // Default tab-size: 8 -> 8 * 2.5px = 20px -> 'A' in [20, 25)
+        assertEquals(0, pixels[10, 6].toArgb(), "default tab-size: 8 skips past 1 space")
+        assertEquals(0xffff0000.toInt(), pixels[22, 6].toArgb(), "default tab-size: 8 lands at x=20")
+        // Both 'A\tA' (pos=5) and 'AA\tA' (pos=10) with tab-size: 20px align second 'A' to x=[20, 25)
+        assertEquals(0, pixels[15, 16].toArgb(), "gap before 20px tab stop on line 2")
+        assertEquals(0xff00ff00.toInt(), pixels[22, 16].toArgb(), "A\\tA aligns second A to x=20")
+        assertEquals(0, pixels[15, 26].toArgb(), "gap before 20px tab stop on line 3")
+        assertEquals(0xff0000ff.toInt(), pixels[22, 26].toArgb(), "AA\\tA aligns second A to x=20")
+        // tab-size: 0 -> zero advance -> 'A' in [0, 5)
+        assertEquals(0xffff0000.toInt(), pixels[2, 36].toArgb(), "tab-size: 0 leaves A at x=0")
+    }
+
+    @Test
     fun nestedTextPathIsIgnoredPerSvg2() = svgRasterTest {
         val pixels = render("""
             <defs>
