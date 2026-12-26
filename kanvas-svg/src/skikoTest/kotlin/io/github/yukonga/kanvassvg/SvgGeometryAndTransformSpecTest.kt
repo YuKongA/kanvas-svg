@@ -192,6 +192,19 @@ class SvgGeometryAndTransformSpecTest {
         assertEquals(0, pixels[46, 10].toArgb(), "inverted clip rect renders empty")
     }
 
+    @Test
+    fun clipRectSupportsViewportUnitsRejectsCssUnitlessAndKeepsEmptyBoundsClean() = svgRasterTest {
+        val pixels = render("""
+            <svg x="0" y="0" width="40" height="20" overflow="hidden" style="clip: rect(0, 50vw, 100vh, 25vw); clip: rect(0, 2, 2, 0)">
+                <rect width="40" height="20" fill="lime"/>
+            </svg>
+        """, width = 40, height = 20)
+        // CSS unitless rect(0, 2, 2, 0) is rejected, keeping rect(0, 50vw, 100vh, 25vw) -> x=[10..19], y=[0..19]
+        assertEquals(0, pixels[5, 10].toArgb(), "left of 25vw clip")
+        assertEquals(0xff00ff00.toInt(), pixels[15, 10].toArgb(), "inside 25vw..50vw clip")
+        assertEquals(0, pixels[25, 10].toArgb(), "right of 50vw clip")
+    }
+
     private fun render(body: String, width: Int, height: Int): PixelMap = requireNotNull(renderSvgImage(
         "<svg xmlns='http://www.w3.org/2000/svg' width='$width' height='$height'>$body</svg>".encodeToByteArray(),
         SvgParseOptions { maxBytes = 8192 },

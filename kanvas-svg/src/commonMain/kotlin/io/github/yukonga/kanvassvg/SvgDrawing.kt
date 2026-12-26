@@ -780,7 +780,7 @@ private class SvgRenderer(
                     if (viewport.isEmpty) return
                     val box = viewBox(node, viewportOverride)
                     drawing.canvas.saved {
-                        if (style["overflow"] != "visible") drawing.canvas.clipRect(viewportClip(viewport, style))
+                        if (style["overflow"] != "visible") drawing.canvas.clipRect(viewportClip(viewport, style, drawing.viewport))
                         if (visible && node.name == "svg") drawViewportFill(drawing.canvas, viewport, style)
                         drawing.canvas.concat(viewportMatrix(viewport, box, viewportAspectRatio(node, viewportOverride)))
                         activeView(node, viewportOverride)?.transform?.let(drawing.canvas::concat)
@@ -922,12 +922,12 @@ private class SvgRenderer(
         }
         if (node.name == "image") {
             val rect = imageRect(node, style, viewport) ?: return noBounds
-            return if (!painted) rect else if (style["overflow"] == "visible") null else viewportClip(rect, style)
+            return if (!painted) rect else if (style["overflow"] == "visible") null else viewportClip(rect, style, viewport).takeUnless(RectF::isEmpty) ?: noBounds
         }
         if (node.name == "foreignObject") {
             val rect = viewportOverride ?: foreignObjectRect(node, style, viewport) ?: return noBounds
             // The object bounding box is the positioning rectangle, even if descendants overflow it.
-            return if (!painted) rect else if (style["overflow"] == "visible") null else viewportClip(rect, style)
+            return if (!painted) rect else if (style["overflow"] == "visible") null else viewportClip(rect, style, viewport).takeUnless(RectF::isEmpty) ?: noBounds
         }
         if (node.name == "use") {
             val target = uri(node) ?: return noBounds
@@ -1466,7 +1466,7 @@ private class SvgRenderer(
             val clip = when (markerStyle["overflow"]) {
                 "visible", "auto" -> null
                 else -> {
-                    val area = viewportClip(viewport, markerStyle)
+                    val area = viewportClip(viewport, markerStyle, drawing.viewport)
                     val inverse = Matrix()
                     if (area.isEmpty || !matrix.invert(inverse)) return null
                     inverse.mapRect(area)
@@ -2260,7 +2260,7 @@ private class SvgRenderer(
             drawing.backgroundUnderlay, drawing.target)
         val owner = stylesFor(node)
         canvas.saved {
-            if (style["overflow"] != "visible") canvas.clipRect(viewportClip(rect, style))
+            if (style["overflow"] != "visible") canvas.clipRect(viewportClip(rect, style, drawing.viewport))
             canvas.translate(rect.left, rect.top)
             SvgForeignContent(
                 canvas, viewport, owner,
@@ -2306,7 +2306,7 @@ private class SvgRenderer(
     private fun drawImage(node: SvgNode, style: SvgStyle, drawing: SvgDrawing) {
         val rect = imageRect(node, style, drawing.viewport) ?: return
         val href = node["href"] ?: return
-        val clip = if (style["overflow"] == "visible") null else viewportClip(rect, style)
+        val clip = if (style["overflow"] == "visible") null else viewportClip(rect, style, drawing.viewport)
         val canvas = drawing.canvas
         canvas.saved {
             if (clip != null) canvas.clipRect(clip)
@@ -2719,15 +2719,15 @@ private val nonDrawing = svgFontDefinitionElements + setOf(
 private val textBlocks = setOf("text", "textArea")
 private val markerProperties = listOf("marker-start", "marker-mid", "marker-end")
 
-private fun viewportClip(viewport: RectF, style: SvgStyle): RectF {
+private fun viewportClip(viewport: RectF, style: SvgStyle, cssViewport: SvgViewport): RectF {
     val edges = parseCssClipRect(style["clip"]) ?: return viewport
     val size = fontSize(style)
-    fun offset(token: String, extent: Float, auto: Float): Float =
-        if (token.equals("auto", ignoreCase = true)) auto else svgLength(token, extent, Float.NaN, fontSize = size)
-    val top = viewport.top + offset(edges[0], viewport.height(), 0f)
-    val right = viewport.left + offset(edges[1], viewport.width(), viewport.width())
-    val bottom = viewport.top + offset(edges[2], viewport.height(), viewport.height())
-    val left = viewport.left + offset(edges[3], viewport.width(), 0f)
+    fun offset(token: String, auto: Float): Float =
+        if (token.equals("auto", ignoreCase = true)) auto else svgLength(token, 0f, Float.NaN, fontSize = size, viewport = cssViewport)
+    val top = viewport.top + offset(edges[0], 0f)
+    val right = viewport.left + offset(edges[1], viewport.width())
+    val bottom = viewport.top + offset(edges[2], viewport.height())
+    val left = viewport.left + offset(edges[3], 0f)
     if (!left.isFinite() || !top.isFinite() || !right.isFinite() || !bottom.isFinite()) return viewport
     if (left >= right || top >= bottom) return RectF()
     val clip = RectF(left, top, right, bottom)

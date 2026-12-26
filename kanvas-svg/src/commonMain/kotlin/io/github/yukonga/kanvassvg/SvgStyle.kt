@@ -1904,7 +1904,7 @@ private fun validatedStyleDeclarations(
         "word-wrap" -> "overflow-wrap"
         else -> name
     }
-    if (!validStyleValue(property, value, substituted)) return emptyList()
+    if (!validStyleValue(property, value, substituted, presentation)) return emptyList()
     val converted = if (property == "d" && wide == null && (!presentation || substituted)) cssPath(value) ?: return emptyList() else value
     return listOf(Declaration(property, converted, important))
 }
@@ -2230,7 +2230,7 @@ internal fun svgBackgroundCoordinates(value: String): List<Float>? {
     }
 }
 
-private fun validStyleValue(property: String, value: String, substituted: Boolean = false): Boolean {
+private fun validStyleValue(property: String, value: String, substituted: Boolean = false, presentation: Boolean = false): Boolean {
     if (value.isBlank()) return false
     if (cssWideKeyword(value) != null) return true
     val keyword = if (value.length <= 14) value.lowercase() else value
@@ -2279,7 +2279,7 @@ private fun validStyleValue(property: String, value: String, substituted: Boolea
         "white-space-collapse" -> value.lowercase() in whiteSpaceCollapseValues
         "text-wrap-mode" -> keyword == "wrap" || keyword == "nowrap"
         "fill-rule", "clip-rule" -> keyword == "nonzero" || keyword == "evenodd"
-        "clip" -> keyword == "auto" || parseCssClipRect(value) != null
+        "clip" -> keyword == "auto" || parseCssClipRect(value, cssUnits = !presentation) != null
         "clip-path" -> validCssClipPath(value)
         "shape-rendering" -> keyword == "auto" || keyword == "crispedges" || keyword == "optimizespeed" ||
             value.equals("geometricPrecision", ignoreCase = true)
@@ -2373,7 +2373,7 @@ private fun validStyleValue(property: String, value: String, substituted: Boolea
 
 // CSS Masking 1 Appendix A: clip: rect(<top>, <right>, <bottom>, <left>) accepts comma-separated
 // or whitespace-separated offsets (not mixed), each <length> or auto, measured from the top-left edges.
-internal fun parseCssClipRect(value: String?): List<String>? {
+internal fun parseCssClipRect(value: String?, cssUnits: Boolean = false): List<String>? {
     val trimmed = value?.trim() ?: return null
     if (!trimmed.startsWith("rect(", ignoreCase = true) || !trimmed.endsWith(')')) return null
     val body = trimmed.substring(5, trimmed.lastIndex).trim()
@@ -2390,7 +2390,7 @@ internal fun parseCssClipRect(value: String?): List<String>? {
     for (part in parts) {
         if (part.isEmpty()) return null
         if (part.equals("auto", ignoreCase = true)) continue
-        if ('%' in part || !validGeometryLength(part, nonNegative = false)) return null
+        if ('%' in part || !validGeometryLength(part, nonNegative = false, cssUnits = cssUnits)) return null
     }
     return parts
 }
