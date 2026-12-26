@@ -160,15 +160,23 @@ class SvgInternalEntityTest {
     }
 
     @Test
-    fun rejectsOtherAttributeDeclarations() {
-        val requiredId = svg("<!ATTLIST rect id ID #REQUIRED>", "lime")
-        assertNotNull(parseSvgDocument(requiredId, SvgParseOptions { maxBytes = 4096 }))
-        assertNull(parseSvgDocument(requiredId, SvgParseOptions { input = SvgInput.Readme; maxBytes = 4096 }))
+    fun acceptsRequiredAndImpliedIdDeclarationsAndRejectsOthers() {
+        for (defaultDecl in listOf("#REQUIRED", "#IMPLIED")) {
+            val idDecl = svg("<!ATTLIST rect id ID $defaultDecl>", "lime")
+            assertNotNull(parseSvgDocument(idDecl, SvgParseOptions { maxBytes = 4096 }), defaultDecl)
+            assertNull(parseSvgDocument(idDecl, SvgParseOptions { input = SvgInput.Readme; maxBytes = 4096 }), defaultDecl)
+        }
+        val impliedForeign = """
+            <!DOCTYPE svg [<!ATTLIST bar key ID #IMPLIED>]>
+            <svg xmlns="http://www.w3.org/2000/svg">
+                <foo xmlns="http://example.org/foo"><bar key="ok">Indexed</bar></foo>
+            </svg>
+        """.trimIndent().encodeToByteArray()
+        assertEquals("Indexed", assertNotNull(parseSvgInput(impliedForeign, impliedForeign.size, SvgInput.Static)).textById("ok"))
         for (declaration in listOf(
             "<!ATTLIST rect fill CDATA 'red'>",
             "<!ATTLIST rect id ID 'default'>",
             "<!ATTLIST rect id ID #FIXED 'default'>",
-            "<!ATTLIST rect id ID #IMPLIED>",
             "<!ATTLIST rect id ID #REQUIRED fill CDATA 'red'>",
         )) {
             assertNull(parseSvgDocument(svg(declaration, "lime"), SvgParseOptions { maxBytes = 4096 }), declaration)

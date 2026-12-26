@@ -158,7 +158,8 @@ internal fun expandSvgXmlEntities(source: String, input: SvgInput, maxBytes: Int
                         prolog.requireSpace()
                         require(prolog.consume("ID")) { "Unsupported SVG DTD attribute type" }
                         prolog.requireSpace()
-                        require(prolog.consume("#REQUIRED")) { "Unsupported SVG DTD attribute default" }
+                        // XML 1.0 §3.3.1: an ID attribute must have a declared default of #REQUIRED or #IMPLIED.
+                        require(prolog.consume("#REQUIRED") || prolog.consume("#IMPLIED")) { "Unsupported SVG DTD attribute default" }
                         require(element !in declaredIdAttributes) { "Duplicate SVG ID declaration" }
                         declaredIdAttributes[element] = attribute
                     }
