@@ -101,7 +101,7 @@ internal actual class Path(native: SkPath?) {
         if (path.pointsCount <= 1) {
             bounds.setEmpty()
         } else {
-            val rect = path.bounds
+            val rect = if (exact) path.computeTightBounds() else path.bounds
             bounds.set(rect.left, rect.top, rect.right, rect.bottom)
         }
     }

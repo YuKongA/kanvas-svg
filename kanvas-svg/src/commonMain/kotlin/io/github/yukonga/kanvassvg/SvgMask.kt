@@ -187,6 +187,8 @@ internal fun svgMaskLayers(style: SvgStyle): List<SvgMaskLayer>? {
     val value = style["mask-image"] ?: return null
     if (value.equals("none", true)) return null
     val images = maskList(value) ?: return null
+    // CSS Masking 1 §7.3: if every mask-image layer is none, no masking is applied.
+    if (images.all { it.equals("none", true) }) return null
     fun values(name: String) = requireNotNull(maskList(requireNotNull(style[name]).lowercase()))
     val modes = values("mask-mode")
     val operations = values("mask-composite")

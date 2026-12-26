@@ -43,7 +43,8 @@ private val initialStyles = mapOf(
     "stroke" to "none", "stroke-dasharray" to "none", "stroke-dashoffset" to "0", "stroke-linecap" to "butt",
     "stroke-linejoin" to "miter", "stroke-miterlimit" to "4", "stroke-opacity" to "1", "stroke-width" to "1",
     "text-anchor" to "start", "text-decoration" to "none", "text-decoration-style" to "solid",
-    "text-decoration-color" to "currentcolor", "text-rendering" to "auto", "transform" to "none",
+    "text-decoration-color" to "currentcolor", "text-rendering" to "auto",
+    "translate" to "none", "rotate" to "none", "scale" to "none", "transform" to "none",
     "text-indent" to "0", "text-overflow" to null,
     "transform-box" to "view-box", "transform-origin" to null, "unicode-bidi" to "normal",
     "vector-effect" to "none", "visibility" to "visible", "word-spacing" to "normal",
@@ -63,7 +64,8 @@ private val nonInheritedStyles = setOf(
     "alignment-baseline", "baseline-shift", "clip", "clip-path", "display", "enable-background", "filter",
     "flood-color", "flood-opacity", "isolation", "lighting-color", "mask-type", "mix-blend-mode", "opacity",
     "mask-image", "mask-mode", "mask-composite", "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip",
-    "overflow", "solid-color", "solid-opacity", "stop-color", "stop-opacity", "text-decoration", "transform",
+    "overflow", "solid-color", "solid-opacity", "stop-color", "stop-opacity", "text-decoration",
+    "translate", "rotate", "scale", "transform",
     "text-decoration-style", "text-decoration-color",
     "inline-size",
     "path-length",
@@ -480,8 +482,10 @@ internal class SvgStyles(
             }
             for ((property, value) in node.attributes) {
                 // SVG 2 §6.6 exposes only the text-decoration shorthand as a presentation attribute.
+                // CSS Transforms 2 individual properties (translate/rotate/scale) are CSS-only and collide with SVG attributes.
                 if (property in initialStyles && property !in xhtmlInitialStyles && property !in cssObjectStyles &&
-                    property !in cssFontSettingProperties && property != "text-decoration-style" && property != "text-decoration-color"
+                    property !in cssFontSettingProperties && property !in cssOnlyTransformProperties &&
+                    property != "text-decoration-style" && property != "text-decoration-color"
                 ) {
                     for (declaration in styleDeclarations(property, value, presentation = true)) apply(declaration, PRESENTATION_STYLE, 1)
                 }
@@ -1032,6 +1036,7 @@ private val presentationShorthands = listOf("font", "white-space", "vertical-ali
 private val clippedViewportElements = setOf("svg", "symbol", "image", "marker", "pattern", "foreignObject")
 private val nthChildFormula = Regex("""([+-]?[0-9]*)n(?:[ \t\r\n\f]*([+-])[ \t\r\n\f]*([0-9]+))?""")
 private val cssInteger = Regex("[+-]?[0-9]+")
+private val cssOnlyTransformProperties = setOf("translate", "rotate", "scale")
 private val fontRelativeDashLength = Regex("""(?<![^\s,])[^\s,]+(?:em|ex|ch)(?![^\s,])""", RegexOption.IGNORE_CASE)
 private val importantSuffix = Regex("![ \\t\\r\\n\\u000c]*important\\s*$", RegexOption.IGNORE_CASE)
 private val cssWhitespace = Regex("[ \\t\\r\\n\\u000c]+")
@@ -2067,11 +2072,15 @@ private fun validStyleValue(property: String, value: String, substituted: Boolea
         "isolation" -> keyword == "auto" || keyword == "isolate"
         // Keep the SVG Tiny reference extension's existing error handling at the point of use.
         "transform" -> isSvgTransformReference(value) || validSvgTransform(value)
+        "translate" -> validCssTranslate(value)
+        "rotate" -> validCssRotate(value)
+        "scale" -> validCssScale(value)
         "transform-origin" -> svgTransformOrigin(value) != null
         "transform-box" -> when (keyword) {
             "content-box", "border-box", "fill-box", "stroke-box", "view-box" -> true
             else -> false
         }
+        "vector-effect" -> keyword == "none" || keyword == "non-scaling-stroke"
         "width", "height", "rx", "ry" -> keyword == "auto" || validGeometryLength(value, nonNegative = true, cssUnits = substituted)
         "r" -> validGeometryLength(value, nonNegative = true, cssUnits = substituted)
         "x", "y", "cx", "cy", "x1", "y1", "x2", "y2" ->
@@ -2453,7 +2462,7 @@ internal fun SvgStyle.explicitObliqueSkew(): Float? {
 
 internal fun svgAngleDegrees(value: String): Double? = cssAngleDegrees(value, normalize = true)
 
-private fun cssAngleDegrees(value: String, normalize: Boolean): Double? {
+internal fun cssAngleDegrees(value: String, normalize: Boolean): Double? {
     val (number, period) = when {
         value.endsWith("turn") -> value.dropLast(4) to 1.0
         value.endsWith("grad") -> value.dropLast(4) to 400.0
@@ -2533,10 +2542,11 @@ internal fun svgGradient(
         if (focalRadius == 0f && fx == cx && fy == cy) {
             create = { ink, positions, _ -> RadialGradient(cx, cy, radius, ink, positions, spread) }
         } else {
-            if (colors.size > 1 && focalRadius == 0f && hypot(fx.toDouble() - cx, fy.toDouble() - cy) == radius.toDouble()) {
-                // SVG 2 §14.2.3.2: a repeat ramp collapses to its weighted mean beyond the tangent.
+            val distance = hypot(fx.toDouble() - cx, fy.toDouble() - cy)
+            if (colors.size > 1 && focalRadius == 0f && abs(distance - radius) <= radius * 1e-6) {
+                // SVG 2 §14.2.3.2: a repeat or reflect ramp collapses to its weighted mean beyond the tangent.
                 tangentOutside = when (spread) {
-                    Shader.TileMode.REPEAT -> averageGradientColor(colors, offsets, linearRgb)
+                    Shader.TileMode.REPEAT, Shader.TileMode.MIRROR -> averageGradientColor(colors, offsets, linearRgb)
                     Shader.TileMode.CLAMP -> colors.last()
                     else -> Color.TRANSPARENT
                 }
@@ -2645,7 +2655,7 @@ internal fun linearRgbShader(colors: IntArray, offsets: FloatArray, create: (Int
     return create(sampledColors, sampledOffsets)
 }
 
-private fun srgbToLinear(channel: Int): Double {
+internal fun srgbToLinear(channel: Int): Double {
     val value = channel / 255.0
     return if (value <= 0.04045) value / 12.92 else ((value + 0.055) / 1.055).pow(2.4)
 }

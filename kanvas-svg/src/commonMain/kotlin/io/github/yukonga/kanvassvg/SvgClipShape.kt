@@ -161,7 +161,37 @@ private class ClipShapeReader(
         words: List<String>, start: Int, end: Int = words.size, writingMode: ClipWritingMode? = null,
     ): Pair<Float, Float>? {
         val count = end - start
-        if (count != 1 && count != 2 && count != 4) return null
+        if (count !in 1..4) return null
+        if (count == 3) {
+            // CSS Values 4 §4.2: 3-value <position> pairs one keyword with an offset and a second bare keyword.
+            val split = if (isPositionKeyword(words[start + 1], writingMode)) 1 else 2
+            val firstWord = words[start]
+            val secondWord = words[start + split]
+            if (!isPositionKeyword(firstWord, writingMode) || !isPositionKeyword(secondWord, writingMode)) return null
+            if (writingMode != null && !compatiblePositionKeywords(firstWord, secondWord, 4)) return null
+            val first = writingMode?.physicalSide(firstWord, blockAxis = true) ?: firstWord
+            val second = writingMode?.physicalSide(secondWord, blockAxis = false) ?: secondWord
+            val swap = first == "top" || first == "bottom" || second == "left" || second == "right"
+            val horizontal = if (swap) second else first
+            val vertical = if (swap) first else second
+            if (horizontal != "left" && horizontal != "right" && horizontal != "center") return null
+            if (vertical != "top" && vertical != "bottom" && vertical != "center") return null
+            val firstOffset = if (split == 2) words[start + 1] else null
+            val secondOffset = if (split == 1) words[start + 2] else null
+            val dxToken = if (swap) secondOffset else firstOffset
+            val dyToken = if (swap) firstOffset else secondOffset
+            val x = when (horizontal) {
+                "center" -> if (dxToken != null) return null else width * 0.5f
+                "right" -> width - (dxToken?.let { length(it, width) ?: return null } ?: 0f)
+                else -> dxToken?.let { length(it, width) ?: return null } ?: 0f
+            }
+            val y = when (vertical) {
+                "center" -> if (dyToken != null) return null else height * 0.5f
+                "bottom" -> height - (dyToken?.let { length(it, height) ?: return null } ?: 0f)
+                else -> dyToken?.let { length(it, height) ?: return null } ?: 0f
+            }
+            return x to y
+        }
         val firstWord = words[start]
         val secondWord = when (count) {
             1 -> "center"
@@ -190,6 +220,11 @@ private class ClipShapeReader(
         val x = coordinate(horizontal, "left", "right", width) ?: return null
         val y = coordinate(vertical, "top", "bottom", height) ?: return null
         return x to y
+    }
+
+    private fun isPositionKeyword(token: String, writingMode: ClipWritingMode?): Boolean = when (token) {
+        "left", "right", "top", "bottom", "center" -> true
+        else -> writingMode != null && token in logicalPositionKeywords
     }
 
     private fun rectangle(name: String, words: List<String>): Boolean {
@@ -696,3 +731,7 @@ private fun validClipPathData(data: String): Boolean {
     }
     return true
 }
+
+private val logicalPositionKeywords = setOf(
+    "x-start", "x-end", "y-start", "y-end", "block-start", "block-end", "inline-start", "inline-end", "start", "end",
+)

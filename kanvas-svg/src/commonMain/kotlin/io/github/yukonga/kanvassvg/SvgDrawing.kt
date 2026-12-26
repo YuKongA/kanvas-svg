@@ -1163,10 +1163,20 @@ private class SvgRenderer(
             val width = strokeWidth(style, drawing.viewport)
             if (width <= 0 || !configurePaint(paint, style["stroke"], style, "stroke-opacity", bounds, drawing, elementOpacity)) return
             configureStrokeGeometry(paint, style, width)
-            val dash = if (style["stroke-dasharray"] == "none") null else svgStrokeDash(
-                style, drawing.viewport, fontSize(style), path, if (shape == null) null else style.authorPathLength(),
-            )
             val unscaled = style["vector-effect"] == "non-scaling-stroke"
+            val authorLength = if (shape == null) null else style.authorPathLength()
+            val dashPath = if (unscaled && authorLength != null && authorLength > 0.0 && !path.isEmpty) {
+                strokeHostMatrix(drawing)?.let { host ->
+                    val inverse = Matrix()
+                    if (!host.invert(inverse)) null else {
+                        val toHost = Matrix().also(canvas::getMatrix).apply { postConcat(inverse) }
+                        Path().also { path.transform(toHost, it) }
+                    }
+                } ?: path
+            } else path
+            val dash = if (style["stroke-dasharray"] == "none") null else svgStrokeDash(
+                style, drawing.viewport, fontSize(style), dashPath, authorLength,
+            )
             val geometry = shape?.stroke
             if (geometry != null && geometry.needsOutline(dash)) {
                 val transform = Matrix().also(canvas::getMatrix)
@@ -1276,7 +1286,7 @@ private class SvgRenderer(
             shader != null -> Color.BLACK
             server?.name == "solidColor" -> {
                 val solid = definition(server)
-                val solidInk = styleColor(solid, "solid-color", currentStyle = style) ?: return false
+                val solidInk = styleColor(solid, "solid-color", currentStyle = solid) ?: return false
                 withAlpha(solidInk, opacity(solid["solid-opacity"]))
             }
             else -> styleColor(owner, property, url?.fallback ?: ink, currentStyle = style) ?: return false
@@ -1563,7 +1573,8 @@ private class SvgRenderer(
             }
             node.name == "switch" -> switchChild(node)?.let { clipGeometry(it, stylesFor(it).resolve(it, style), contentViewport) }
                 ?: SvgClip.Outline(Path())
-            else -> clipChildren(node, style, contentViewport)
+            node.name == "clipPath" -> clipChildren(node, style, contentViewport)
+            else -> SvgClip.Outline(Path())
         }
         val clipValue = style["clip-path"]
         val clipServer = paintServer(clipValue, style, "clip-path")?.takeIf { it.name == "clipPath" }
@@ -1954,12 +1965,13 @@ private class SvgRenderer(
 
     private fun effectRegion(node: SvgNode, bounds: RectF, viewport: SvgViewport, units: String): RectF {
         val user = node[units] == "userSpaceOnUse"
-        val x = coordinate(node["x"] ?: "-10%", bounds.left, bounds.width(), viewport.width, user)
-        val y = coordinate(node["y"] ?: "-10%", bounds.top, bounds.height(), viewport.height, user)
+        val font = fontSize(definition(node))
+        val x = coordinate(node["x"] ?: "-10%", bounds.left, bounds.width(), viewport.width, user, font, viewport)
+        val y = coordinate(node["y"] ?: "-10%", bounds.top, bounds.height(), viewport.height, user, font, viewport)
         return RectF(
             x, y,
-            x + size(node["width"] ?: "120%", bounds.width(), viewport.width, user),
-            y + size(node["height"] ?: "120%", bounds.height(), viewport.height, user),
+            x + size(node["width"] ?: "120%", bounds.width(), viewport.width, user, font, viewport),
+            y + size(node["height"] ?: "120%", bounds.height(), viewport.height, user, font, viewport),
         )
     }
 
@@ -2044,6 +2056,7 @@ private class SvgRenderer(
                 canvas.concat(toDevice)
                 val node = source.node
                 var luminance = layer.mode == "luminance"
+                var linearMask = false
                 var alpha = 1f
                 if (!source.clip.isEmpty) {
                     canvas.clipRect(source.clip)
@@ -2054,6 +2067,7 @@ private class SvgRenderer(
                         if (objectUnits) canvas.concat(boundsMatrix(bounds))
                         val definition = definition(node)
                         if (layer.mode == "match-source") luminance = definition["mask-type"] != "alpha"
+                        linearMask = definition["color-interpolation"].equals("linearRGB", ignoreCase = true)
                         alpha = opacity(definition["opacity"])
                         drawChildren(node, definition, SvgDrawing(canvas,
                             if (objectUnits) viewport.userCoordinates(1f, 1f) else viewport, target = maskBitmap))
@@ -2065,8 +2079,7 @@ private class SvgRenderer(
                         maskBitmap.getPixels(pixels, 0, width, 0, y, width, 1)
                         for (x in pixels.indices) {
                             val color = pixels[x]
-                            val light = if (!luminance) 1f else
-                                (0.2125f * Color.red(color) + 0.7154f * Color.green(color) + 0.0721f * Color.blue(color)) / 255f
+                            val light = if (!luminance) 1f else maskLuminance(color, linearMask)
                             val coverage = (Color.alpha(color) * light * alpha).roundToInt()
                             val offset = y * width + x
                             val combined = if (lower == null || index == mask.layers.lastIndex) coverage
@@ -2120,7 +2133,7 @@ private class SvgRenderer(
                     mask.getPixels(row, 0, mask.width, 0, y, mask.width, 1)
                     for (x in row.indices) {
                         val color = row[x]
-                        val light = (0.2125f * Color.red(color) + 0.7154f * Color.green(color) + 0.0721f * Color.blue(color)) / 255f
+                        val light = maskLuminance(color, linear = false)
                         row[x] = (Color.alpha(color) * light).roundToInt() shl 24
                     }
                     mask.setPixels(row, 0, mask.width, 0, y, mask.width, 1)
@@ -2750,11 +2763,23 @@ private fun withAlpha(color: Int, alpha: Float): Int = (color and 0x00ffffff) or
 
 private fun fillType(value: String?): Path.FillType = if (value == "evenodd") Path.FillType.EVEN_ODD else Path.FillType.WINDING
 
-private fun size(value: String?, extent: Float, viewport: Float, userSpace: Boolean): Float =
-    if (userSpace) svgLength(value, viewport) else svgLength(value, 1f) * extent
+private fun maskLuminance(color: Int, linear: Boolean): Float = if (linear) {
+    (0.2126 * srgbToLinear(Color.red(color)) +
+        0.7152 * srgbToLinear(Color.green(color)) +
+        0.0722 * srgbToLinear(Color.blue(color))).toFloat()
+} else {
+    (0.2126f * Color.red(color) + 0.7152f * Color.green(color) + 0.0722f * Color.blue(color)) / 255f
+}
 
-private fun coordinate(value: String?, origin: Float, extent: Float, viewport: Float, userSpace: Boolean): Float =
-    if (userSpace) svgLength(value, viewport) else origin + svgLength(value, 1f) * extent
+private fun size(
+    value: String?, extent: Float, viewport: Float, userSpace: Boolean, fontSize: Float = 16f, cssViewport: SvgViewport? = null,
+): Float = if (userSpace) svgLength(value, viewport, fontSize = fontSize, viewport = cssViewport)
+    else svgLength(value, 1f, fontSize = fontSize, viewport = cssViewport) * extent
+
+private fun coordinate(
+    value: String?, origin: Float, extent: Float, viewport: Float, userSpace: Boolean, fontSize: Float = 16f, cssViewport: SvgViewport? = null,
+): Float = if (userSpace) svgLength(value, viewport, fontSize = fontSize, viewport = cssViewport)
+    else origin + svgLength(value, 1f, fontSize = fontSize, viewport = cssViewport) * extent
 
 private fun boundsMatrix(bounds: RectF): Matrix = Matrix().apply {
     setScale(bounds.width(), bounds.height())

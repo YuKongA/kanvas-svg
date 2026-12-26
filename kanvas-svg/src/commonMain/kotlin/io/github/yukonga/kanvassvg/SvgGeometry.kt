@@ -269,24 +269,45 @@ internal fun svgTransform(
         var size = 0
         while (!input.consume(')')) {
             require(size < arguments.size) { "Too many arguments for SVG transform $name" }
-            val number = input.number(allowUnit = reference != null)
-            val unit = if (reference != null) input.unit() else ""
-            arguments[size] = when {
-                unit.isEmpty() -> number
-                function.startsWith("translate") || function == "perspective" -> {
-                    require(unit != "%" || size < 2 && function != "translatez" && function != "perspective")
-                    val vertical = function == "translatey" || size == 1
-                    val extent = if (unit == "%") checkNotNull(reference)(vertical) else 0f
-                    svgLength("$number$unit", extent, Float.NaN, fontSize, viewport).finiteCoordinate()
+            val math = if (reference != null) input.mathExpression() else null
+            if (math != null) {
+                arguments[size] = when {
+                    function.startsWith("translate") || function == "perspective" -> {
+                        val allowPercent = size < 2 && function != "translatez" && function != "perspective"
+                        val vertical = function == "translatey" || size == 1
+                        val extent = if (allowPercent) checkNotNull(reference)(vertical) else Float.NaN
+                        if (!allowPercent && '%' in math) throw IllegalArgumentException("Invalid CSS transform percentage")
+                        svgLength(math, if (allowPercent) extent else 0f, Float.NaN, fontSize, viewport).finiteCoordinate()
+                    }
+                    function.startsWith("rotate") && (function != "rotate3d" || size == 3) || function.startsWith("skew") ->
+                        (cssAngleDegrees(math, normalize = false) ?: throw IllegalArgumentException("Invalid CSS transform angle")).toFloat().finiteCoordinate()
+                    function.startsWith("scale") -> {
+                        val pct = cssDimensionMath(math) { value, unit -> if (unit == "%") value / 100.0 else null }
+                        (pct ?: cssNumberMath(math) ?: throw IllegalArgumentException("Invalid CSS transform scale")).toFloat().finiteCoordinate()
+                    }
+                    else -> (cssNumberMath(math) ?: throw IllegalArgumentException("Invalid CSS transform number")).toFloat().finiteCoordinate()
                 }
-                function.startsWith("rotate") && (function != "rotate3d" || size == 3) || function.startsWith("skew") -> when (unit) {
-                    "deg" -> number
-                    "rad" -> (number * 180.0 / PI).toFloat()
-                    "grad" -> number * 0.9f
-                    "turn" -> number * 360f
-                    else -> throw IllegalArgumentException("Invalid CSS transform angle")
+            } else {
+                val number = input.number(allowUnit = reference != null)
+                val unit = if (reference != null) input.unit() else ""
+                arguments[size] = when {
+                    unit.isEmpty() -> number
+                    function.startsWith("scale") && unit == "%" -> (number / 100f).finiteCoordinate()
+                    function.startsWith("translate") || function == "perspective" -> {
+                        require(unit != "%" || size < 2 && function != "translatez" && function != "perspective")
+                        val vertical = function == "translatey" || size == 1
+                        val extent = if (unit == "%") checkNotNull(reference)(vertical) else 0f
+                        svgLength("$number$unit", extent, Float.NaN, fontSize, viewport).finiteCoordinate()
+                    }
+                    function.startsWith("rotate") && (function != "rotate3d" || size == 3) || function.startsWith("skew") -> when (unit) {
+                        "deg" -> number
+                        "rad" -> (number * 180.0 / PI).toFloat()
+                        "grad" -> number * 0.9f
+                        "turn" -> number * 360f
+                        else -> throw IllegalArgumentException("Invalid CSS transform angle")
+                    }
+                    else -> throw IllegalArgumentException("Invalid CSS transform unit")
                 }
-                else -> throw IllegalArgumentException("Invalid CSS transform unit")
             }
             size++
         }
@@ -518,6 +539,33 @@ private class SvgNumberReader(private val source: String) {
         return number()
     }
 
+    fun mathExpression(): String? {
+        val savedOffset = offset
+        val savedAfter = afterValue
+        prepareValue()
+        val start = offset
+        var nameEnd = start
+        while (nameEnd < source.length && (source[nameEnd].lowercaseChar() in 'a'..'z' || source[nameEnd] in '0'..'9')) nameEnd++
+        if (nameEnd == start || source.getOrNull(nameEnd) != '(') {
+            offset = savedOffset
+            afterValue = savedAfter
+            return null
+        }
+        var depth = 0
+        var index = nameEnd
+        while (index < source.length) {
+            when (source[index]) {
+                '(' -> depth++
+                ')' -> if (--depth == 0) {
+                    offset = index + 1
+                    return source.substring(start, offset)
+                }
+            }
+            index++
+        }
+        throw SvgNumberSyntaxException("Unterminated CSS math expression in transform")
+    }
+
     fun unit(): String {
         val start = offset
         if (source.getOrNull(offset) == '%') offset++
@@ -551,7 +599,7 @@ private class SvgNumberReader(private val source: String) {
     }
 }
 
-private fun Char.isSvgSpace() = this == ' ' || this == '\t' || this == '\r' || this == '\n'
+private fun Char.isSvgSpace() = this == ' ' || this == '\t' || this == '\r' || this == '\n' || this == '\u000c'
 
 private fun Float.finiteCoordinate(): Float {
     require(isFinite()) { "SVG coordinate is outside the finite float range" }
