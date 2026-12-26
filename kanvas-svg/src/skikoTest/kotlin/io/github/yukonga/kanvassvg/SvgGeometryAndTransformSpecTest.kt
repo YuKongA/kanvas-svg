@@ -165,6 +165,33 @@ class SvgGeometryAndTransformSpecTest {
         assertEquals(0xffff0000.toInt(), pixels[38, 4].toArgb(), "atan2() inside CSS transform parses")
     }
 
+    @Test
+    fun clipRectFollowsCssMaskingTopLeftOffsetsAndAuto() = svgRasterTest {
+        val pixels = render("""
+            <svg x="0" y="0" width="20" height="20" overflow="hidden" clip="rect(2px, 14px, 16px, 4px)">
+                <rect width="20" height="20" fill="lime"/>
+            </svg>
+            <svg x="20" y="0" width="20" height="20" overflow="hidden" style="clip: rect(auto 12px auto 4px)">
+                <rect width="20" height="20" fill="blue"/>
+            </svg>
+            <svg x="40" y="0" width="20" height="20" overflow="hidden" clip="rect(2px, 4px, 16px, 10px)">
+                <rect width="20" height="20" fill="red"/>
+            </svg>
+        """, width = 60, height = 20)
+        // First: top=2, right=14, bottom=16, left=4 -> visible in x=[4..13], y=[2..15]
+        assertEquals(0, pixels[3, 8].toArgb(), "left of clip")
+        assertEquals(0xff00ff00.toInt(), pixels[4, 2].toArgb(), "top-left inside clip")
+        assertEquals(0xff00ff00.toInt(), pixels[13, 15].toArgb(), "bottom-right inside clip")
+        assertEquals(0, pixels[14, 8].toArgb(), "right of clip (offset from left edge)")
+        assertEquals(0, pixels[8, 16].toArgb(), "below clip (offset from top edge)")
+        // Second: whitespace-separated with auto top/bottom -> visible in x=[24..31], y=[0..19]
+        assertEquals(0xff0000ff.toInt(), pixels[24, 0].toArgb(), "auto top edge is 0")
+        assertEquals(0xff0000ff.toInt(), pixels[31, 19].toArgb(), "auto bottom edge is height")
+        assertEquals(0, pixels[32, 10].toArgb(), "clipped at right=12")
+        // Third: left=10 > right=4 -> empty clip
+        assertEquals(0, pixels[46, 10].toArgb(), "inverted clip rect renders empty")
+    }
+
     private fun render(body: String, width: Int, height: Int): PixelMap = requireNotNull(renderSvgImage(
         "<svg xmlns='http://www.w3.org/2000/svg' width='$width' height='$height'>$body</svg>".encodeToByteArray(),
         SvgParseOptions { maxBytes = 8192 },

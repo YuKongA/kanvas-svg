@@ -2279,6 +2279,7 @@ private fun validStyleValue(property: String, value: String, substituted: Boolea
         "white-space-collapse" -> value.lowercase() in whiteSpaceCollapseValues
         "text-wrap-mode" -> keyword == "wrap" || keyword == "nowrap"
         "fill-rule", "clip-rule" -> keyword == "nonzero" || keyword == "evenodd"
+        "clip" -> keyword == "auto" || parseCssClipRect(value) != null
         "clip-path" -> validCssClipPath(value)
         "shape-rendering" -> keyword == "auto" || keyword == "crispedges" || keyword == "optimizespeed" ||
             value.equals("geometricPrecision", ignoreCase = true)
@@ -2368,6 +2369,30 @@ private fun validStyleValue(property: String, value: String, substituted: Boolea
         in xhtmlInitialStyles -> validXhtmlStyleValue(property, value)
         else -> true
     }
+}
+
+// CSS Masking 1 Appendix A: clip: rect(<top>, <right>, <bottom>, <left>) accepts comma-separated
+// or whitespace-separated offsets (not mixed), each <length> or auto, measured from the top-left edges.
+internal fun parseCssClipRect(value: String?): List<String>? {
+    val trimmed = value?.trim() ?: return null
+    if (!trimmed.startsWith("rect(", ignoreCase = true) || !trimmed.endsWith(')')) return null
+    val body = trimmed.substring(5, trimmed.lastIndex).trim()
+    if (body.isEmpty()) return null
+    val parts = if (hasTopLevelChar(body, ',')) {
+        val raw = splitTopLevel(body, ',', limit = 5) ?: return null
+        if (raw.size != 4) return null
+        raw
+    } else {
+        val raw = splitColorTokens(body, limit = 5) ?: return null
+        if (raw.size != 4) return null
+        raw
+    }
+    for (part in parts) {
+        if (part.isEmpty()) return null
+        if (part.equals("auto", ignoreCase = true)) continue
+        if ('%' in part || !validGeometryLength(part, nonNegative = false)) return null
+    }
+    return parts
 }
 
 private fun cssPath(value: String): String? {

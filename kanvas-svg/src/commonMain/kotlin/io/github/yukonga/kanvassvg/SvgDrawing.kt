@@ -2718,20 +2718,20 @@ private val nonDrawing = svgFontDefinitionElements + setOf(
 )
 private val textBlocks = setOf("text", "textArea")
 private val markerProperties = listOf("marker-start", "marker-mid", "marker-end")
-private val coordinateSeparator = Regex("[\\s,]+")
-private val svgRectClip = Regex("rect\\(([^()]*)\\)", RegexOption.IGNORE_CASE)
 
 private fun viewportClip(viewport: RectF, style: SvgStyle): RectF {
-    val clip = style["clip"]?.let(svgRectClip::matchEntire) ?: return viewport
-    val edges = clip.groupValues[1].trim().split(coordinateSeparator)
-    if (edges.size != 4) return viewport
+    val edges = parseCssClipRect(style["clip"]) ?: return viewport
     val size = fontSize(style)
-    return RectF(
-        viewport.left + svgLength(edges[3], viewport.width(), fontSize = size),
-        viewport.top + svgLength(edges[0], viewport.height(), fontSize = size),
-        viewport.right - svgLength(edges[1], viewport.width(), fontSize = size),
-        viewport.bottom - svgLength(edges[2], viewport.height(), fontSize = size),
-    )
+    fun offset(token: String, extent: Float, auto: Float): Float =
+        if (token.equals("auto", ignoreCase = true)) auto else svgLength(token, extent, Float.NaN, fontSize = size)
+    val top = viewport.top + offset(edges[0], viewport.height(), 0f)
+    val right = viewport.left + offset(edges[1], viewport.width(), viewport.width())
+    val bottom = viewport.top + offset(edges[2], viewport.height(), viewport.height())
+    val left = viewport.left + offset(edges[3], viewport.width(), 0f)
+    if (!left.isFinite() || !top.isFinite() || !right.isFinite() || !bottom.isFinite()) return viewport
+    if (left >= right || top >= bottom) return RectF()
+    val clip = RectF(left, top, right, bottom)
+    return if (clip.intersect(viewport)) clip else RectF()
 }
 
 private fun drawUnscaledStroke(canvas: Canvas, path: Path, paint: Paint, host: Matrix) {

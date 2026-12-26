@@ -570,7 +570,7 @@ class SvgRendererTest {
     @Test
     fun viewportClipInsetsAndNonScalingStrokeRemainEffectiveUnderTransforms() = render(
         """
-        <svg x="4" y="4" width="28" height="16" overflow="hidden" clip="rect(1px, 10px, 2px, 3px)">
+        <svg x="4" y="4" width="28" height="16" overflow="hidden" clip="rect(1px, 18px, 14px, 3px)">
           <rect width="28" height="16" fill="red"/>
         </svg>
         <g transform="translate(34 24) scale(4)">

@@ -244,8 +244,8 @@ class SvgResolvedImageTest {
     @Test
     fun imageViewportClipIncludesTheBackgroundEvenWhenTheResourceIsMissing() = svgRasterTest {
         val document = svg("""
-            <image width="8" height="8" href="missing.svg" clip="rect(1,2,3,4)" viewport-fill="red"/>
-            <image x="8" width="8" height="8" href="tile.svg" clip="rect(1,2,3,4)" viewport-fill="blue" preserveAspectRatio="none"/>
+            <image width="8" height="8" href="missing.svg" clip="rect(1,6,5,4)" viewport-fill="red"/>
+            <image x="8" width="8" height="8" href="tile.svg" clip="rect(1,6,5,4)" viewport-fill="blue" preserveAspectRatio="none"/>
         """)
         val tile = SvgImageResource(SVG_MIME_TYPE, svg("""<rect x="8" width="8" height="8" fill="lime"/>"""))
         val pixels = assertNotNull(renderSvgImage(
