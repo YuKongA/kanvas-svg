@@ -2,93 +2,66 @@
 
 English | [简体中文](SVG_SUPPORT_zh.md)
 
-KanvasSVG targets static rendering against the [W3C SVG 2 Candidate Recommendation](https://www.w3.org/TR/SVG2/) and its referenced CSS, Filter Effects, Masking, Compositing, and XML specifications. Legacy SVG 1.1, SVG Tiny 1.2, and draft extensions are noted explicitly where supported.
+Baseline: [W3C SVG 2 Candidate Recommendation](https://www.w3.org/TR/SVG2/) and referenced CSS, Filter Effects, Masking, Compositing, and XML specs. Legacy SVG 1.1, SVG Tiny 1.2, and draft extensions are noted explicitly.
 
-Status legend:
-- **Supported** — implemented according to the referenced specification within static rendering limits.
-- **Partial** — common static cases are implemented; specific limitations are listed in Notes.
-- **Out of scope** — intentionally omitted for a static, I/O-free rasterizer.
+- **Supported** — conforms to the spec within static rendering bounds.
+- **Partial** — common static cases supported; limits listed in Notes.
 
----
-
-## 1. Document Structure, XML, and Modes
+## 1. Document Structure, XML & Modes
 
 | Area | Status | Notes |
 | --- | --- | --- |
-| SVG & SVGZ decoding | Supported | UTF-8 (with optional BOM) and UTF-16 (LE/BE) decoding; SVGZ in `SvgInput.Static` only. |
-| XML namespaces & `xml:base` | Supported | Accepts unnamespaced root `<svg>` as a compatibility convenience; resolves relative URIs against `xml:base`. |
-| Internal DTD `<!ENTITY>` & `<!ATTLIST>` | Supported | `Static` mode only. Expands bounded internal entities; supports `ID` declarations with `#REQUIRED` or `#IMPLIED` (XML 1.0 §3.3.1); rejects external entities and default-value injection. |
-| Structural elements | Supported | `<svg>`, `<g>`, `<defs>`, `<symbol>`, `<use>` (shadow tree inheritance), `<a>`, `<title>`, `<desc>`, `<metadata>`. |
-| Conditional processing (`<switch>`) | Supported | `requiredFeatures` (SVG 1.1 / Tiny 1.2), `requiredExtensions` (XHTML), `requiredFormats`, `requiredFonts`, `systemLanguage`. |
-| Views & fragments | Supported | `<view>`, `#id`, `#svgView(...)`, `xpointer(id(...))`. |
-| `SvgInput.Readme` mode | Supported | Restricted element/attribute set; rejects SVGZ, `<!DOCTYPE>`, processing instructions, inline `style`, `<style>`, `<image>`, and `<foreignObject>`, and ignores external callbacks and `additionalCss`. |
+| SVG / SVGZ & XML | Supported | UTF-8/UTF-16, SVGZ (`Static` only), unnamespaced root `<svg>`, `xml:base`, bounded internal `<!ENTITY>` & `ID` `<!ATTLIST>` (no external entities). `on*` attributes ignored in `Static`, rejected in `Readme`. |
+| Structural elements | Supported | `<svg>`, `<g>`, `<defs>`, `<symbol>`, `<use>` (shadow inheritance), `<a>` (`linkRegions` / `hitTest` honoring `pointer-events` & `visibility`), `<title>` / `<desc>` (exposed on `ParsedSvgDocument`), `<metadata>`. |
+| Conditional processing | Supported | `<switch>`, `requiredFeatures` (SVG 1.1 static + `SVG-static`, Tiny 1.2 static), `requiredExtensions` (XHTML), `requiredFormats`, `requiredFonts`, `systemLanguage`. |
+| Views & overrides | Supported | `<view>`, `#id`, `#svgView(...)`, `xpointer(id(...))`, plus `SvgRenderOptions` overrides (`viewBox`, `preserveAspectRatio`, `targetId`, `renderDpi`). |
+| `SvgInput.Readme` | Supported | Sanitized subset rejecting SVGZ, `<!DOCTYPE>`, PIs, `on*`, `style`/`<style>`, `<image>`, `<foreignObject>`, and external callbacks. |
 
----
-
-## 2. Styling, CSS Cascade, Selectors, Values, and Color
+## 2. CSS Cascade, Selectors, Values & Color
 
 | Area | Status | Notes |
 | --- | --- | --- |
-| Cascade & origins (CSS Cascade 4–5) | Supported | UA, presentation attributes, author rules, inline styles, `!important`, `@layer`, CSS-wide keywords (`initial`, `inherit`, `unset`, `revert`, `revert-layer`). |
-| Custom properties (`--*`, `var()`) | Supported | Substitution, fallbacks, cycle detection, and work budgets. |
-| Selectors (Selectors 4) | Supported | Type, universal, `#id` (including `xml:id`), `.class`, `[attr]` operators/case flags, combinators, `:is()`, `:where()`, `:not()`, `:has()`, `:nth-child()`/`:nth-last-child()` (with `of S`), `:nth-of-type()`/`:nth-last-of-type()`, `:lang()`, `:any-link`/`:link`, `:scope`, `:dir()`, plus `:first-letter`/`::first-letter` (CSS Pseudo-Elements 4). |
-| CSS Nesting 1 | Supported | `&`, implicit descendant, relative combinators, nested `@media`/`@supports`/`@layer`, bounded nesting depth and selector length. |
-| At-rules | Supported | `@media`, `@supports`, `@import`, `@namespace`, `@layer`, `@font-face` (including `tech(...)`), `@color-profile`. |
-| Media Queries 4–5 | Supported | `width`/`height`/`aspect-ratio` (legacy & range syntax), `prefers-color-scheme` (via `darkMode`), static features (`scripting`, `hover`, `any-hover`, `pointer`, `any-pointer`, `update`, `color-gamut`, `dynamic-range`, `prefers-reduced-motion`, `prefers-contrast`, `forced-colors`). |
-| Values & math (CSS Values 4) | Supported | `calc()`, `min()`, `max()`, `clamp()`, `abs()`, `sign()`, `round()`, `mod()`, `rem()`, `pow()`, `sqrt()`, `hypot()`, `log()`, `exp()`, `sin()`/`cos()`/`tan()`, `asin()`/`acos()`/`atan()`/`atan2()`, constants (`pi`, `e`, `infinity`, `-infinity`, `nan`); absolute, viewport (`vw`/`vh`/`vmin`/`vmax`/`vi`/`vb`), and font-relative (`em`/`rem`/`ex`/`rex`/`ch`/`rch`/`cap`/`rcap`/`ic`/`ric`/`lh`/`rlh`) units. |
-| Color (CSS Color 4–5) | Supported | Hex, named colors, `currentColor`, `rgb()`/`hsl()`/`hwb()`, `lab()`/`lch()`/`oklab()`/`oklch()`, `color()` (`srgb`, `srgb-linear`, `display-p3`, `display-p3-linear`, `a98-rgb`, `prophoto-rgb`, `rec2020`, `xyz`, `xyz-d50`, `xyz-d65`), full-space `color-mix()`, `light-dark()`, light/dark system colors. |
-| Color management & ICC | Supported | `@color-profile`, `<color-profile>`, `icc-color(...)`, ICC v2/v4 profiles (matrix/TRC, legacy LUT, AToB CLUT), CMYK JPEG decoding, PNG/JPEG/WebP/AVIF embedded profile stripping when overridden. |
+| Cascade & variables | Supported | CSS Cascade 4–5 (UA/presentation/author/inline, `!important`, `@layer`, wide keywords including `revert-layer`), `--*` / `var()` with cycle & budget guards. |
+| Selectors & nesting | Supported | Selectors 4 (`:is`, `:where`, `:not`, `:has`, `:nth-*` incl. `of S`, `:lang`, `:link`/`:any-link`, `:target`, `:scope`, `:dir`, `::first-letter`) and bounded CSS Nesting 1. |
+| At-rules & media | Supported | `@media` (MQ 4–5 range syntax, `prefers-color-scheme`, static features), `@supports`, `@import`, `@namespace`, `@layer`, `@font-face` (`tech(...)`), `@color-profile`. |
+| Values & math | Supported | CSS Values 4 math (`calc`, `min`/`max`/`clamp`, `abs`/`sign`/`round`/`mod`/`rem`, `pow`/`sqrt`/`hypot`/`log`/`exp`, trig/inverse trig, constants) plus absolute, viewport, and font-relative units. |
+| Color & ICC | Supported | CSS Color 4–5 (hex, named, `currentColor`, `rgb`/`hsl`/`hwb`/`lab`/`lch`/`oklab`/`oklch`, `color()` spaces, `color-mix()`, `light-dark()`, system colors), ICC v2/v4 profiles, CMYK JPEG, embedded profile stripping on override. |
 
----
-
-## 3. Coordinates, Geometry, Transforms, and Painting
+## 3. Geometry, Transforms & Painting
 
 | Area | Status | Notes |
 | --- | --- | --- |
-| Basic shapes & paths | Supported | `<rect>`, `<circle>`, `<ellipse>`, `<line>`, `<polyline>`, `<polygon>`, `<path>` (including elliptical arcs and SVG Paths draft `B/b` bearing commands). |
-| Viewports & aspect ratio | Supported | `viewBox`, `preserveAspectRatio` (including `defer`), `viewport-fill` / `viewport-fill-opacity` (SVG Tiny 1.2). |
-| Transforms (CSS Transforms 1–2) | Supported | 2D functions, 3D projection (`matrix3d`, `perspective`, `translate3d`/`rotate3d`/`scale3d`), individual CSS properties (`translate`, `rotate`, `scale`), `transform-origin`, `transform-box`, `calc()`/`%` arguments. |
-| Paint servers | Supported | `<linearGradient>`, `<radialGradient>` (including focal radius `fr`, tangent-outside fill, and `linearRGB` interpolation), `<pattern>` (bounded tile cache), `<solidColor>` (SVG Tiny 1.2). |
-| Fill, stroke, and markers | Supported | `fill-rule`, `paint-order`, `context-fill`/`context-stroke`, `stroke-dasharray`/`stroke-dashoffset`, `pathLength`, `vector-effect="non-scaling-stroke"`, `miter-clip`/`arcs` linejoins, `<marker>` (including `orient="auto-start-reverse"`). |
-| Embedded images (`<image>`) | Supported | PNG, JPEG, GIF, WebP, AVIF, and nested SVG (isolated secure static mode); `object-fit` / `object-position`, `image-rendering`. |
+| Shapes, paths & viewports | Supported | All basic shapes, `<path>` (elliptical arcs + SVG Paths draft `B/b` bearings), `viewBox`, `preserveAspectRatio` (incl. `defer`), Tiny 1.2 `viewport-fill` / `viewport-fill-opacity`. |
+| Transforms | Supported | CSS Transforms 1–2 (2D, 3D projection, individual `translate`/`rotate`/`scale`, `transform-origin`, `transform-box`, `calc()`/`%`). |
+| Paint servers, stroke & markers | Supported | `<linearGradient>`, `<radialGradient>` (`fr`, tangent-outside, `linearRGB`), `<pattern>` (bounded tile cache), Tiny 1.2 `<solidColor>`, `paint-order`, `context-fill`/`context-stroke`, `pathLength`, `non-scaling-stroke`, `miter-clip`/`arcs`, `<marker>` (`auto-start-reverse`). |
+| Embedded `<image>` | Supported | PNG, JPEG, GIF, WebP, AVIF, nested SVG (isolated static mode); `object-fit`/`object-position`, `image-rendering`. |
 
----
-
-## 4. Clipping, Masking, Filters, and Compositing
+## 4. Clipping, Masking, Filters & Compositing
 
 | Area | Status | Notes |
 | --- | --- | --- |
-| Clipping (CSS Masking 1) | Supported | `<clipPath>`, CSS `clip-path` shapes (`inset()`, `circle()`, `ellipse()`, `polygon()`, `rect()`, `xywh()`, `path()`, `shape()`, reference boxes), and legacy `clip: rect(top, right, bottom, left)` (CSS Masking 1 Appendix A top-left offset semantics). |
-| Masking (CSS Masking 1) | Supported | `<mask>` (`alpha` and Rec.709 / `linearRGB` `luminance`), multi-layer `mask-image`/`mask-mode`/`mask-composite`/`mask-origin`/`mask-clip`, CSS gradient masks (linear, radial, conic with CSS Color 4 spaces), `mask-border`. |
-| Filter Effects 1 | Supported | All 17 SVG filter primitives (`feBlend`, `feColorMatrix`, `feComponentTransfer`, `feComposite`, `feConvolveMatrix`, `feDiffuseLighting`, `feSpecularLighting`, `feDisplacementMap`, `feDropShadow`, `feFlood`, `feGaussianBlur`, `feImage`, `feMerge`, `feMorphology`, `feOffset`, `feTile`, `feTurbulence`), `BackgroundImage`/`BackgroundAlpha`/`FillPaint`/`StrokePaint`, and CSS `filter` functions (`blur`, `brightness`, `contrast`, `drop-shadow`, `grayscale`, `hue-rotate`, `invert`, `opacity`, `saturate`, `sepia`). |
-| Compositing & Blending 1 | Supported | All separable and non-separable `mix-blend-mode` modes, `isolation`, `opacity`, `color-interpolation="linearRGB"` tracked layer compositing. |
+| Clipping & masking | Supported | `<clipPath>`, CSS `clip-path` shapes (`inset`/`circle`/`ellipse`/`polygon`/`rect`/`xywh`/`path`/`shape`), legacy `clip: rect(...)`, `<mask>` (`alpha` & `luminance`), layered `mask-*`, CSS gradient masks, `mask-border`. |
+| Filter Effects 1 | Supported | All 17 SVG filter primitives (`BackgroundImage`/`BackgroundAlpha`/`FillPaint`/`StrokePaint`) and all 10 CSS `filter` functions. Eligible filters accelerate via GPU/Skia with automatic CPU fallback (`softwareFiltering = true` forces CPU). |
+| Compositing & blending | Supported | All 16 `mix-blend-mode` modes, `isolation`, `opacity`, `color-interpolation="linearRGB"` tracked compositing. |
 
----
-
-## 5. Text, Fonts, and `<foreignObject>`
+## 5. Text, Fonts & `<foreignObject>`
 
 | Area | Status | Notes |
 | --- | --- | --- |
-| SVG 2 text layout | Supported | `<text>`, `<tspan>`, `<textPath>` (`startOffset`, `side`, `method="stretch"`, nested `<textPath>` ignored), `<tref>`, `<altGlyph>`, per-glyph `x`/`y`/`dx`/`dy`/`rotate`, `textLength`/`lengthAdjust`, `text-anchor`, `inline-size` + `text-align` wrapping, SVG Tiny 1.2 `<textArea>` / `<tbreak>`. |
-| White space & line breaking (CSS Text 3–4) | Supported | `white-space` and longhands (`white-space-collapse`, `text-wrap-mode`), `tab-size` (default `8`, `<number>` and `<length>`, CSS Text 3 §4.1.2 tab stops and `0.5ch` rule), `text-transform`, `word-break`, `overflow-wrap`, `line-break`, CJK/kinsoku breaking, plus `text-overflow: clip \| ellipsis` (CSS Overflow 3). |
-| Writing modes & BiDi | Supported | `direction`, `unicode-bidi` (including `plaintext` and isolates), vertical `writing-mode`, `text-orientation`, `dominant-baseline`, `alignment-baseline`, `baseline-shift`. |
-| Fonts & text decoration | Supported | System fonts, `SvgFontResolver`, `@font-face` (TTF/OTF/TTC/WOFF/WOFF2, platform-dependent WOFF2 decoding), SVG `<font>`, variable font axes (`wght`/`wdth`/`ital`/`slnt` + `font-variation-settings`), OpenType features (`font-feature-settings`, `font-variant`, `font-variant-caps`, `font-variant-ligatures`, `font-variant-numeric`), `font-size-adjust`, `font-stretch`, `text-decoration-line`/`style`/`thickness`, `text-underline-offset` (decorations paint with the declaring element's `fill`/`stroke` per SVG 2 §11.11; `text-decoration-color` is cascaded but not separately painted). |
-| `<foreignObject>` XHTML | Partial | Supports static block/inline flow, floats, tables (including collapsed borders and captions), Flexbox (`flex` shorthand, `flex-basis`, wrap, alignment), CSS Grid, `position: static/relative/absolute/fixed` + `z-index`, `transform`/`translate`/`rotate`/`scale` containing blocks, `border-radius`, outer/inset `box-shadow`, `outline` + `outline-offset`, backgrounds, and `<img>`/`<svg>`. Not a full browser layout engine (e.g., `outline-style` currently paints solid rings; complex multi-level CSS stacking contexts are simplified). |
-
----
+| Text layout & BiDi | Supported | `<text>`, `<tspan>`, `<textPath>` (`startOffset`, `side`, `method="stretch"`), `<tref>`, `<altGlyph>`, per-glyph positioning/`rotate`, `textLength`/`lengthAdjust`, `inline-size` wrapping, Tiny 1.2 `<textArea>`/`<tbreak>`, BiDi (`plaintext`/isolates), vertical `writing-mode`/`text-orientation`, baselines. |
+| White space & wrapping | Supported | CSS Text 3–4 (`white-space`, `tab-size`, `text-transform`, `word-break`, `overflow-wrap`, `line-break`, CJK kinsoku), `text-overflow: clip \| ellipsis`. |
+| Fonts & decorations | Supported | System fonts, `SvgFontResolver`, `@font-face` (TTF/OTF/TTC/WOFF, platform-dependent WOFF2), SVG `<font>`, variable axes + `font-variation-settings`, OpenType features (`font-feature-settings`, `font-variant` `caps`/`ligatures`/`numeric`/`position`/`east-asian`), `font-size-adjust`, `font-stretch`/`font-width`, `text-rendering` (`optimizeSpeed` disables AA), `text-decoration-*`/`text-underline-offset` (painted with element `fill`/`stroke` per SVG 2 §11.11). |
+| `<foreignObject>` XHTML | Partial | Static block/inline, floats, tables, Flexbox, CSS Grid, `position` + `z-index`, `border-radius`, `box-shadow`, `outline` (solid), backgrounds, `<img>`/`<svg>`. Simplified multi-level stacking contexts. |
 
 ## 6. Out of Scope
 
-- Scripting (`<script>`), event handlers, and live DOM APIs.
-- SMIL (`<animate>`, `<set>`, `<animateTransform>`, `<animateMotion>`) and CSS animations/transitions.
-- Interactive pseudo-classes (`:hover`, `:active`, `:focus`, `:visited`) and form controls.
-- Audio/video media elements (`<audio>`, `<video>`, `<canvas>`).
-- Implicit network or filesystem access (all external resources must be provided through caller callbacks).
+- Scripting (`<script>`), event execution, live DOM APIs.
+- SMIL (`<animate*>`/`<set>`) and CSS animations/transitions.
+- Interactive pseudo-classes (`:hover`/`:active`/`:focus`/`:visited`) and form controls.
+- Media elements (`<audio>`, `<video>`, `<canvas>`) and implicit network/file I/O.
 
----
+## 7. Architecture & Backends
 
-## 7. Architecture and Backends
-
-- **Shared core (`commonMain`)**: XML/SVGZ parsing, CSS cascade/selectors/values/color, geometry, transforms, filter graph, masking, and text/`<foreignObject>` layout.
-- **Skiko backend (`skikoMain`)**: Shared by Desktop JVM, Apple (`iosArm64`, `iosSimulatorArm64`, `macosArm64`), and Web (`js`, `wasmJs`).
-- **Android backend (`androidMain`, `minSdk 29`)**: Native Android Canvas, Paint, Typeface, and `TextShaper` (API 31+, with API 29–30 shaping fallback).
+- **Shared core (`commonMain`)**: XML/SVGZ parser, CSS engine, geometry, transforms, filter IR & CPU 16-bit reference engine, masking, text/`<foreignObject>` layout, and direct Compose `Canvas`/`DrawScope` vector drawing.
+- **Skiko (`skikoMain`)**: Desktop, Apple, and Web targets; accelerates eligible CSS/SVG filters via Skia `ImageFilter` + SkSL `RuntimeEffect` (including `linearRGB` matrix/arithmetic shaders) on Compose `Canvas` GPU layers and raster SIMD, falling back to CPU for remaining primitives.
+- **Android (`androidMain`, `minSdk 29`)**: Hardware-safe Canvas matrix stack, `TextShaper` (API 31+, API 29–30 fallback), and GPU `RenderEffect` (API 31+) / AGSL `RuntimeShader` (API 33+) for eligible filters on hardware `Canvas` and large offscreen `HardwareRenderer` surfaces, falling back to CPU otherwise.
