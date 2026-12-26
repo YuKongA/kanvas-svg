@@ -150,16 +150,19 @@ class SvgGeometryAndTransformSpecTest {
     }
 
     @Test
-    fun rotateAngleFirstZeroAxisAndCssOnlyTransformAttrsWork() = svgRasterTest {
+    fun rotateAngleFirstZeroAxisAtan2AndCssOnlyTransformAttrsWork() = svgRasterTest {
         val pixels = render("""
             <rect x="0" y="0" width="12" height="12" fill="lime" style="rotate: 180deg 0 0 1; transform-origin: 6px 6px;"/>
             <rect x="16" y="0" width="12" height="12" fill="blue" scale="5" translate="100px"/>
-        """, width = 32, height = 16)
+            <rect x="32" y="0" width="8" height="8" fill="red" style="transform: translate(calc(4px * 1), 0px) rotate(atan2(0, 1));"/>
+        """, width = 48, height = 16)
         // Angle-first rotate with z=1 (or 0 in other axis) works; unitless rotate: 0 would be invalid
         assertEquals(0xff00ff00.toInt(), pixels[6, 6].toArgb(), "rotate angle-first 4-token works")
         // scale/translate are CSS-only, NOT SVG presentation attributes, so rect stays unscaled at [16..28, 0..12]
         assertEquals(0xff0000ff.toInt(), pixels[22, 6].toArgb(), "CSS-only scale/translate attrs ignored on SVG elements")
         assertEquals(0, pixels[29, 6].toArgb(), "rect was not scaled by presentation attribute")
+        // atan2(0, 1) = 0deg inside transform function parses cleanly despite digit '2'
+        assertEquals(0xffff0000.toInt(), pixels[38, 4].toArgb(), "atan2() inside CSS transform parses")
     }
 
     private fun render(body: String, width: Int, height: Int): PixelMap = requireNotNull(renderSvgImage(

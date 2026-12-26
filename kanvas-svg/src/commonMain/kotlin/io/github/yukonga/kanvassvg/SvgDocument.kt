@@ -67,7 +67,7 @@ internal class SvgNode(
 
     fun passesRenderingConditions(resources: SvgFontResources? = null, documentHasFont: ((String) -> Boolean)? = null): Boolean {
         this["requiredExtensions"]?.let { extensions ->
-            if (name != "foreignObject" || extensions.split(conditionalSeparator).any { it != XHTML_NAMESPACE }) return false
+            if (extensions.split(conditionalSeparator).any { it != XHTML_NAMESPACE }) return false
         }
         val features = this["requiredFeatures"]
         if (features != null && !features.split(conditionalSeparator).all { it in svg11Features || it in svgTinyFeatures }) return false

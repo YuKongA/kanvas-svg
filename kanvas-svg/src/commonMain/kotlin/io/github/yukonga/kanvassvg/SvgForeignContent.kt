@@ -1254,7 +1254,7 @@ internal class SvgForeignContent(
             if (line == XhtmlBorderStyle.Hidden) return CollapsedEdge(0f, 0, origin, line)
             val width = borderWidth(style, side, style.fontSize(), line)
             if (width <= 0f) return null
-            val color = svgColor(style["border-$side-color"], svgColor(style["color"]) ?: Color.BLACK) ?: Color.BLACK
+            val color = svgColor(style["border-$side-color"], svgColor(style["color"], darkMode = style.darkMode) ?: Color.BLACK, style.darkMode) ?: Color.BLACK
             return CollapsedEdge(width, color, origin, line)
         }
 
@@ -1787,8 +1787,8 @@ internal class SvgForeignContent(
     private val anonymousLayoutBox by lazy { SvgNode("span", emptyMap(), emptyList(), isXhtml = true) }
 
     private fun hasInlineBoxDecoration(style: SvgStyle, width: Float): Boolean {
-        val currentColor = svgColor(style["color"]) ?: Color.BLACK
-        val bg = svgColor(style["background-color"], currentColor)
+        val currentColor = svgColor(style["color"], darkMode = style.darkMode) ?: Color.BLACK
+        val bg = svgColor(style["background-color"], currentColor, style.darkMode)
         if (bg != null && Color.alpha(bg) > 0) return true
         if (style["background-image"]?.equals("none", ignoreCase = true) == false) return true
         val font = style.fontSize()
@@ -2050,9 +2050,9 @@ internal class SvgForeignContent(
         val right = width - edges.right
         val bottom = end - edges.bottom
         val innerTop = top + edges.top
-        val currentColor = svgColor(box.style["color"]) ?: Color.BLACK
+        val currentColor = svgColor(box.style["color"], darkMode = box.style.darkMode) ?: Color.BLACK
         fun edge(side: String, x0: Float, y0: Float, x1: Float, y1: Float, x2: Float, y2: Float, x3: Float, y3: Float) {
-            val color = svgColor(box.style["border-$side-color"], currentColor) ?: return
+            val color = svgColor(box.style["border-$side-color"], currentColor, box.style.darkMode) ?: return
             if (Color.alpha(color) == 0) return
             paint.color = color
             val style = xhtmlBorderStyle(box.style["border-$side-style"])

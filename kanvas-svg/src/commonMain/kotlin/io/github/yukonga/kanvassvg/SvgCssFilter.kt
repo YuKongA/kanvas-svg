@@ -134,7 +134,8 @@ private fun filterLength(value: String, style: SvgStyle?, viewport: SvgViewport,
 
 private fun filterShadow(args: String, style: SvgStyle?, viewport: SvgViewport): CssFilter.Shadow? {
     val cursor = CssCursor(args)
-    val current = svgColor(style?.get("color")) ?: Color.BLACK
+    val darkMode = style?.darkMode == true
+    val current = svgColor(style?.get("color"), darkMode = darkMode) ?: Color.BLACK
     var color: Int? = null
     val lengths = FloatArray(3)
     var count = 0
@@ -148,7 +149,7 @@ private fun filterShadow(args: String, style: SvgStyle?, viewport: SvgViewport):
         } else {
             // Color may precede or follow the complete run of lengths.
             if (color != null || count != 0 && !cursor.ended) return null
-            color = svgColor(token, current) ?: return null
+            color = svgColor(token, current, darkMode = darkMode) ?: return null
         }
     }
     if (count < 2) return null

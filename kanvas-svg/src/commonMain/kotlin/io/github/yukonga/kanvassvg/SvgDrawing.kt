@@ -259,6 +259,8 @@ private class SvgRenderer(
             if (styles.hasMediaQueries) {
                 styles.closeFonts()
                 styles = SvgStyles(document.root, view?.target, viewport, darkMode, styleSheets, fonts, defaultFontFamily, ::loadWebFont)
+            } else {
+                styles.updateViewport(viewport)
             }
         }
         canvas.getMatrix(rootRasterMatrix)
@@ -331,7 +333,7 @@ private class SvgRenderer(
         val currentColor = if (property != "color" && ink.contains("currentColor", ignoreCase = true)) {
             styleColor(currentStyle, "color") ?: Color.BLACK
         } else Color.BLACK
-        val fallback = svgColor(ink, currentColor) ?: return null
+        val fallback = svgColor(ink, currentColor, darkMode = style.darkMode) ?: return null
         val suffix = svgIccSuffixStart(ink)
         if (suffix < 0) return fallback
         val alternate = SvgIccColor.parse(ink, suffix) ?: return fallback

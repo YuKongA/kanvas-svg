@@ -70,7 +70,7 @@ internal fun maskGradient(value: String): MaskGradient? {
     return MaskGradient { canvas, rect, viewport, font, style, _ ->
         val line = axis(rect, font, viewport)
         val current = maskCurrentColor(style)
-        val colors = IntArray(stops.size) { requireNotNull(svgColor(stops[it].color, current)) }
+        val colors = IntArray(stops.size) { requireNotNull(svgColor(stops[it].color, current, style.darkMode)) }
         val length = if (line.radial) line.dx else hypot(line.dx, line.dy)
         val offsets = FloatArray(stops.size)
         var previous = 0
@@ -183,7 +183,7 @@ private fun conicGradient(parts: List<String>, repeating: Boolean): MaskGradient
     if (stops.size == 1) {
         val color = requireNotNull(stops.first().color)
         return MaskGradient { canvas, rect, _, _, style, _ ->
-            drawGradientColor(canvas, rect, requireNotNull(svgColor(color, maskCurrentColor(style))))
+            drawGradientColor(canvas, rect, requireNotNull(svgColor(color, maskCurrentColor(style), style.darkMode)))
         }
     }
     if (stops.any { it.color != null && it.color.substringBefore('(') in modernConicColors } && "in" !in head) colorSpace = "oklab"
@@ -231,7 +231,7 @@ private fun conicGradient(parts: List<String>, repeating: Boolean): MaskGradient
         val x = rect.left + (center?.left(rect.width(), font, viewport) ?: rect.width() / 2f)
         val y = rect.top + (center?.top(rect.height(), font, viewport) ?: rect.height() / 2f)
         val current = maskCurrentColor(style)
-        val colors = IntArray(stopColors.size) { requireNotNull(svgColor(stopColors[it], current)) }
+        val colors = IntArray(stopColors.size) { requireNotNull(svgColor(stopColors[it], current, style.darkMode)) }
         val ramp = ConicRamp(colors, offsets, powers, colorSpace, hueMethod, rotation, repeating)
         drawConicRamp(canvas, rect, x, y, ramp, allocate)
     }
@@ -239,7 +239,7 @@ private fun conicGradient(parts: List<String>, repeating: Boolean): MaskGradient
 
 private val modernConicColors = setOf("color", "color-mix", "lab", "lch", "oklab", "oklch")
 
-private fun maskCurrentColor(style: SvgStyle): Int = svgColor(style["color"]) ?: Color.BLACK
+private fun maskCurrentColor(style: SvgStyle): Int = svgColor(style["color"], darkMode = style.darkMode) ?: Color.BLACK
 
 private fun drawGradientColor(canvas: Canvas, rect: RectF, color: Int) {
     val path = Path().apply { addRect(rect.left, rect.top, rect.right, rect.bottom, Path.Direction.CW) }

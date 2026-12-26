@@ -84,6 +84,7 @@ internal class SvgStyle internal constructor(
     private val customProperties: Map<String, String?> = emptyMap(),
     internal val useShadow: SvgUseShadow? = parent?.useShadow,
     private val referenceOrigins: Map<String, SvgReferenceOrigin> = emptyMap(),
+    internal val darkMode: Boolean = parent?.darkMode ?: false,
 ) {
     val rootFontSize: Float = parent?.rootFontSize ?: (values["font-size"]?.toFloatOrNull() ?: 16f)
     // A paint inherited through <use> keeps the URI context of its original declaration.
@@ -122,7 +123,7 @@ internal class SvgStyle internal constructor(
 internal class SvgStyles(
     private val root: SvgNode,
     private val target: SvgNode? = null,
-    private val mediaViewport: SvgViewport? = null,
+    private var mediaViewport: SvgViewport? = null,
     private val darkMode: Boolean = false,
     private val styleSheets: SvgStyleSheets? = null,
     private val inheritedFonts: SvgFontResources? = null,
@@ -157,6 +158,13 @@ internal class SvgStyles(
     private val cssFontFaces = ArrayList<SvgFontFace>()
     val documentFonts by lazy { SvgDocumentFonts(root, cssFontFaces) }
     val fonts: SvgFontResources?
+
+    fun updateViewport(viewport: SvgViewport) {
+        if (mediaViewport != viewport) {
+            mediaViewport = viewport
+            documentStyles.clear()
+        }
+    }
 
     fun closeFonts() {
         if (fonts !== inheritedFonts) fonts?.close()
@@ -206,7 +214,7 @@ internal class SvgStyles(
                 }
             }
         }
-        return if (cascade.winners.isEmpty()) null else computedStyle(cascade, parent, parent.language, clipsViewport = false, xmlBase = node.xmlBase)
+        return if (cascade.winners.isEmpty()) null else computedStyle(cascade, parent, parent.language, uaDefaults = null, xmlBase = node.xmlBase)
     }
 
     var hasStackLevels = false
@@ -325,8 +333,8 @@ internal class SvgStyles(
                     "media", "supports" -> {
                         prelude.skipSpaceAndComments()
                         val condition = withoutCssComments(raw.substring(prelude.position), separateTokens = true).trim()
-                        val applies = condition.isNotEmpty() &&
-                            (if (name == "media") matchesMedia(condition) else matchesSupports(condition, namespaces))
+                        val applies = if (name == "media") condition.isEmpty() || matchesMedia(condition)
+                        else condition.isNotEmpty() && matchesSupports(condition, namespaces)
                         layer.takeIf { applies }
                     }
                     else -> null
@@ -349,15 +357,119 @@ internal class SvgStyles(
                 }
                 continue
             }
+            val ruleLayer = layer.takeUnless { it === cssLayers }
+            if ('{' in body) {
+                readNestedStyleRule(raw.trim(), body, selectorContext, ruleBase, layer, namespaces, depth = 0)
+                continue
+            }
             val selectors = parseSelectorList(prelude, selectorContext) ?: continue
             if (!prelude.ended) continue
             val declarations = parseDeclarations(body, ::spendSelectorWork)
             if (declarations.isEmpty()) continue
             val order = nextRule++
             for (declaration in declarations) if (declaration.mayRevertLayer) rollbackProperties.add(declaration.property)
-            val ruleLayer = layer.takeUnless { it === cssLayers }
             for (selector in selectors) addRule(StyleRule(selector, declarations, order, ruleBase, ruleLayer))
         }
+    }
+
+    // CSS Nesting Level 1: supports direct declarations, nested selectors (& / implicit descendant / relative combinators),
+    // and nested @media / @supports / @layer blocks inside style rules.
+    private fun readNestedStyleRule(
+        parentRaw: String,
+        body: String,
+        selectorContext: SelectorContext,
+        ruleBase: SvgStyleBase?,
+        layer: CssLayer,
+        namespaces: Map<String, String>,
+        depth: Int,
+    ) {
+        if (depth >= MAX_SELECTOR_NESTING || parentRaw.length > MAX_NESTED_SELECTOR_LENGTH) return
+        spendSelectorWork(1)
+        val parentCursor = CssCursor(parentRaw)
+        val parentSelectors = parseSelectorList(parentCursor, selectorContext)?.takeIf { parentCursor.ended } ?: return
+        val ruleLayer = layer.takeUnless { it === cssLayers }
+        val directDeclarations = StringBuilder()
+        fun flushDirectDeclarations() {
+            if (directDeclarations.isEmpty()) return
+            val declarations = parseDeclarations(directDeclarations.toString(), ::spendSelectorWork)
+            directDeclarations.setLength(0)
+            if (declarations.isEmpty()) return
+            val order = nextRule++
+            for (declaration in declarations) if (declaration.mayRevertLayer) rollbackProperties.add(declaration.property)
+            for (selector in parentSelectors) addRule(StyleRule(selector, declarations, order, ruleBase, ruleLayer))
+        }
+        val cursor = CssCursor(body)
+        while (!cursor.ended) {
+            cursor.skipSpaceAndComments()
+            if (cursor.ended) break
+            val segment = cursor.until("{;}")
+            val delimiter = cursor.take()
+            when (delimiter) {
+                ';', null -> {
+                    if (segment.isNotBlank()) directDeclarations.append(segment).append(';')
+                }
+                '}' -> break
+                '{' -> {
+                    val nestedBody = cursor.until("}")
+                    cursor.take()
+                    flushDirectDeclarations()
+                    val nestedPrelude = CssCursor(segment)
+                    nestedPrelude.skipSpaceAndComments()
+                    if (nestedPrelude.peek() == '@') {
+                        nestedPrelude.take()
+                        val atName = nestedPrelude.ident()?.lowercase()
+                        nestedPrelude.skipSpaceAndComments()
+                        val condition = withoutCssComments(segment.substring(nestedPrelude.position), separateTokens = true).trim()
+                        val nestedLayer = when (atName) {
+                            "media" -> layer.takeIf { condition.isEmpty() || matchesMedia(condition) }
+                            "supports" -> layer.takeIf { condition.isNotEmpty() && matchesSupports(condition, namespaces) }
+                            "layer" -> parseCssLayerBlock(CssCursor(condition))?.let(layer::declare)
+                            else -> null
+                        }
+                        if (nestedLayer != null) {
+                            readNestedStyleRule(parentRaw, nestedBody, selectorContext, ruleBase, nestedLayer, namespaces, depth + 1)
+                        }
+                    } else {
+                        val combined = combineNestedSelector(parentRaw, segment)
+                        if (combined.isNotEmpty()) {
+                            readNestedStyleRule(combined, nestedBody, selectorContext, ruleBase, layer, namespaces, depth + 1)
+                        }
+                    }
+                }
+            }
+        }
+        flushDirectDeclarations()
+    }
+
+    private fun combineNestedSelector(parentRaw: String, nestedRaw: String): String {
+        val parentWrapped = ":is($parentRaw)"
+        val cursor = CssCursor(nestedRaw)
+        val result = StringBuilder()
+        while (!cursor.ended) {
+            val part = withoutCssComments(cursor.until(","), separateTokens = true).trim()
+            cursor.take()
+            if (part.isEmpty()) continue
+            if (result.isNotEmpty()) result.append(", ")
+            if ('&' in part) {
+                var start = 0
+                while (start < part.length) {
+                    val amp = part.indexOf('&', start)
+                    if (amp < 0) {
+                        result.append(part, start, part.length)
+                        break
+                    }
+                    result.append(part, start, amp)
+                    if (result.length + parentWrapped.length > MAX_NESTED_SELECTOR_LENGTH) return ""
+                    result.append(parentWrapped)
+                    start = amp + 1
+                }
+            } else {
+                if (result.length + parentWrapped.length + 1 + part.length > MAX_NESTED_SELECTOR_LENGTH) return ""
+                result.append(parentWrapped).append(' ').append(part)
+            }
+            if (result.length > MAX_NESTED_SELECTOR_LENGTH) return ""
+        }
+        return result.toString()
     }
 
     private fun readImport(rule: CssImport, base: String?, parent: CssLayer) {
@@ -443,19 +555,25 @@ internal class SvgStyles(
             properties.add(declaration.property)
         }
         val cascade = StyleCascade(rollbackProperties, inlineRollback.orEmpty())
+        var uaDefaults: MutableMap<String, String>? = null
+        fun applyUa(declaration: Declaration, order: Int) {
+            cascade.apply(declaration, 0L, order, UA_STYLE)
+            val map = uaDefaults ?: HashMap<String, String>().also { uaDefaults = it }
+            map[declaration.property] = declaration.value
+        }
         fun apply(declaration: Declaration, layer: Int, order: Int) =
             cascade.apply(declaration, 0L, order, layer)
         if (node === root && parent == null && defaultFontFamily != null) {
-            apply(Declaration("font-family", defaultFontFamily), UA_STYLE, 0)
+            applyUa(Declaration("font-family", defaultFontFamily), 0)
         }
         val clipsViewport = node.name in clippedViewportElements &&
             (node.name != "svg" || links[node] != null || shadow?.root === node)
         if (clipsViewport) {
-            apply(Declaration("overflow", "hidden"), UA_STYLE, 0)
+            applyUa(Declaration("overflow", "hidden"), 0)
         }
         if (node.isXhtml) {
-            for (declaration in xhtmlDefaultDeclarations[node.name].orEmpty()) apply(declaration, UA_STYLE, 0)
-            if (node["hidden"] != null) apply(Declaration("display", "none"), UA_STYLE, 1)
+            for (declaration in xhtmlDefaultDeclarations[node.name].orEmpty()) applyUa(declaration, 0)
+            if (node["hidden"] != null) applyUa(Declaration("display", "none"), 1)
             node["dir"]?.lowercase()?.takeIf { it == "rtl" || it == "ltr" }?.let {
                 apply(Declaration("direction", it), PRESENTATION_STYLE, 0)
             }
@@ -504,7 +622,7 @@ internal class SvgStyles(
         }
         applyRules(otherRules)
         applyRules(tagRules[node.name])
-        node["id"]?.let { applyRules(idRules[it]) }
+        (node["id"] ?: node["xml:id"])?.let { applyRules(idRules[it]) }
         if (classRules.isNotEmpty()) {
             node["class"]?.let { classes ->
                 for (name in classes.split(cssWhitespace)) applyRules(classRules[name])
@@ -514,14 +632,14 @@ internal class SvgStyles(
         for (declaration in inline) apply(declaration, INLINE_STYLE, 0)
         // SVG 2 §5.4.2 gives the instantiated symbol an overriding UA display of inline.
         if (node.name == "symbol" && shadow?.root === node) cascade.winners.remove("display")
-        return computedStyle(cascade, parent, language, clipsViewport, shadow, node.xmlBase)
+        return computedStyle(cascade, parent, language, uaDefaults, shadow, node.xmlBase)
     }
 
     private fun computedStyle(
-        cascade: StyleCascade, parent: SvgStyle?, language: String?, clipsViewport: Boolean,
+        cascade: StyleCascade, parent: SvgStyle?, language: String?, uaDefaults: Map<String, String>?,
         shadow: SvgUseShadow? = parent?.useShadow, xmlBase: SvgXmlBase? = null,
     ): SvgStyle {
-        if (cascade.winners.isEmpty()) return SvgStyle(emptyMap(), parent, language, useShadow = shadow)
+        if (cascade.winners.isEmpty()) return SvgStyle(emptyMap(), parent, language, useShadow = shadow, darkMode = darkMode)
         val customProperties = computeCustomProperties(cascade, parent, variableBudget)
         var substituted: MutableMap<PendingStyleValue, Map<String, String>?>? = null
         fun specified(winner: CascadedValue): String {
@@ -545,27 +663,31 @@ internal class SvgStyles(
                 "inherit" -> parent?.get(property) ?: initialStyles[property]
                 "initial" -> initialStyles[property]
                 "unset", "revert" -> {
-                    if (value.equals("revert", true) && property == "overflow" && clipsViewport) "hidden"
-                    else (if (property in nonInheritedStyles) null else parent?.get(property)) ?: initialStyles[property]
+                    val ua = if (value.equals("revert", true)) uaDefaults?.get(property) else null
+                    ua ?: (if (property in nonInheritedStyles) null else parent?.get(property)) ?: initialStyles[property]
                 }
                 else -> when (property) {
                     "color" -> if (value.equals("currentColor", true)) parent?.get(property) ?: "black" else value
-                    "font-size" -> computeFontSize(value, parent)
+                    "font-size" -> computeFontSize(value, parent, mediaViewport)
                     "font-weight" -> computeFontWeight(value, parent)
                     "line-height" -> when {
                         value.equals("normal", true) -> "normal"
                         value.toFloatOrNull() != null -> value
                         else -> {
                             val size = svgLength(fontSize ?: parent?.get("font-size"), 16f, 16f)
-                            val remViewport = SvgViewport(0f, 0f, rootFontSize = parent?.rootFontSize ?: size)
+                            val remViewport = SvgViewport(
+                                mediaViewport?.cssWidth ?: 0f,
+                                mediaViewport?.cssHeight ?: 0f,
+                                rootFontSize = parent?.rootFontSize ?: size,
+                            )
                             if (value.endsWith(')')) svgMathLineHeight(value, size, remViewport)
                             else "${svgLength(value, size, fontSize = size, viewport = remViewport)}px"
                         }
                     }
                     "inline-size", "path-length", "letter-spacing", "word-spacing", "kerning", "stroke-width", "stroke-dashoffset", "text-indent" ->
-                        computeFontRelativeLength(value, fontSize ?: parent?.get("font-size"), parent?.rootFontSize)
+                        computeFontRelativeLength(value, fontSize ?: parent?.get("font-size"), parent?.rootFontSize, mediaViewport)
                     "stroke-dasharray" -> fontRelativeDashLength.replace(value) { token ->
-                        computeFontRelativeLength(token.value, fontSize ?: parent?.get("font-size"), parent?.rootFontSize)
+                        computeFontRelativeLength(token.value, fontSize ?: parent?.get("font-size"), parent?.rootFontSize, mediaViewport)
                     }
                     "display", "visibility", "overflow", "fill-rule", "clip-rule", "stroke-linecap", "stroke-linejoin",
                     "shape-rendering", "image-rendering",
@@ -605,7 +727,7 @@ internal class SvgStyles(
                 }
             }
         }
-        return SvgStyle(values, parent, language, customProperties, shadow, referenceOrigins.orEmpty())
+        return SvgStyle(values, parent, language, customProperties, shadow, referenceOrigins.orEmpty(), darkMode)
     }
 
     private val filteredSiblingPositions = HashMap<Pseudo.FilteredPosition, MutableMap<SvgNode, Map<SvgNode, Int>>>()
@@ -740,7 +862,8 @@ internal class SvgStyles(
         if (compound.tag != null && compound.tag != node.name) return false
         if (compound.namespace != null && compound.namespace != node.namespace) return false
         spendSelectorWork(compound.ids.size + compound.classes.size + compound.attributes.size + compound.pseudos.size)
-        for (id in compound.ids) if (id != node["id"]) return false
+        val nodeId = node["id"] ?: node["xml:id"]
+        for (id in compound.ids) if (id != nodeId) return false
         for (className in compound.classes) {
             val classes = node["class"] ?: return false
             spendSelectorWork(classes.length)
@@ -756,6 +879,17 @@ internal class SvgStyles(
                 Pseudo.LastChild -> link?.last != false
                 Pseudo.OnlyChild -> link == null || link.last && link.previous == null
                 Pseudo.Empty -> node.children.isEmpty() && node.text.isEmpty()
+                Pseudo.AnyLink -> node.name == "a" && (node["href"] != null || node["xlink:href"] != null)
+                Pseudo.Scope -> link == null
+                is Pseudo.Dir -> {
+                    var ancestor: SvgNode? = node
+                    var dir: String? = null
+                    while (ancestor != null && dir == null) {
+                        dir = (ancestor["dir"] ?: ancestor["direction"])?.trim()?.lowercase()?.takeIf { it == "ltr" || it == "rtl" }
+                        ancestor = selectorParent(selectorLinks(ancestor, shadow), shadow)
+                    }
+                    (dir ?: "ltr") == pseudo.direction
+                }
                 is Pseudo.NthChild -> pseudo.matches(link?.position ?: 1)
                 is Pseudo.SiblingPosition -> {
                     val siblings = link?.parent?.children
@@ -942,6 +1076,9 @@ private sealed interface Pseudo {
     data object LastChild : Pseudo
     data object OnlyChild : Pseudo
     data object Empty : Pseudo
+    data object AnyLink : Pseudo
+    data object Scope : Pseudo
+    data class Dir(val direction: String) : Pseudo
 
     data class Language(val ranges: List<List<String>>) : Pseudo {
         fun matches(language: String): Boolean {
@@ -1036,8 +1173,9 @@ private val presentationShorthands = listOf("font", "white-space", "vertical-ali
 private val clippedViewportElements = setOf("svg", "symbol", "image", "marker", "pattern", "foreignObject")
 private val nthChildFormula = Regex("""([+-]?[0-9]*)n(?:[ \t\r\n\f]*([+-])[ \t\r\n\f]*([0-9]+))?""")
 private val cssInteger = Regex("[+-]?[0-9]+")
+private const val MAX_NESTED_SELECTOR_LENGTH = 4096
 private val cssOnlyTransformProperties = setOf("translate", "rotate", "scale")
-private val fontRelativeDashLength = Regex("""(?<![^\s,])[^\s,]+(?:em|ex|ch)(?![^\s,])""", RegexOption.IGNORE_CASE)
+private val fontRelativeDashLength = Regex("""(?<![^\s,])[^\s,]+(?:em|ex|ch|cap|ic|lh|rlh|rem|rex|rch|rcap|ric)(?![^\s,])""", RegexOption.IGNORE_CASE)
 private val importantSuffix = Regex("![ \\t\\r\\n\\u000c]*important\\s*$", RegexOption.IGNORE_CASE)
 private val cssWhitespace = Regex("[ \\t\\r\\n\\u000c]+")
 private val cssNumber = Regex("[+-]?(?:[0-9]*\\.[0-9]+|[0-9]+)(?:[eE][+-]?[0-9]+)?")
@@ -1444,6 +1582,16 @@ private fun parsePseudo(cursor: CssCursor, context: SelectorContext, name: Strin
         "last-of-type" -> Pseudo.SiblingPosition(Pseudo.NthChild(0, 1), byType = true, fromEnd = true)
         "only-of-type" -> Pseudo.SiblingPosition(Pseudo.NthChild(0, 1), byType = true, fromEnd = false, only = true)
         "empty" -> Pseudo.Empty
+        "any-link", "link" -> Pseudo.AnyLink
+        "scope" -> Pseudo.Scope
+        "dir" -> {
+            if (cursor.take() != '(') return null
+            cursor.skipSpaceAndComments()
+            val dir = cursor.ident()?.lowercase() ?: return null
+            cursor.skipSpaceAndComments()
+            if (cursor.take() != ')' || (dir != "ltr" && dir != "rtl")) return null
+            Pseudo.Dir(dir)
+        }
         "lang" -> parseLanguagePseudo(cursor)
         "is", "where" -> parseAlternatives(cursor, context, zeroSpecificity = name == "where")
         "has" -> {
@@ -1515,7 +1663,7 @@ private fun parseLanguagePseudo(cursor: CssCursor): Pseudo.Language? {
     if (cursor.take() != '(') return null
     val ranges = ArrayList<List<String>>()
     do {
-        cursor.skipSpace()
+        cursor.skipSpaceAndComments()
         val quote = cursor.peek()
         val value = if (quote == '\'' || quote == '"') {
             cursor.take()
@@ -1524,7 +1672,7 @@ private fun parseLanguagePseudo(cursor: CssCursor): Pseudo.Language? {
         val range = value ?: return null
         if (range.isEmpty()) ranges.add(emptyList())
         else if (cssLanguageRange.matches(range)) ranges.add(range.lowercase().split('-'))
-        cursor.skipSpace()
+        cursor.skipSpaceAndComments()
         when (cursor.take()) {
             ')' -> return Pseudo.Language(ranges)
             ',' -> Unit
@@ -1802,7 +1950,6 @@ private val fontShorthandProperties = listOf(
     "font-style", "font-variant", "font-weight", "font-stretch", "font-size", "line-height", "font-family",
     "font-size-adjust", "font-kerning",
 ) + cssFontSettingProperties
-private val fontShorthandToken = Regex("[^\\s/]+")
 private val fontVariantProperties = listOf("font-variant", "font-variant-ligatures", "font-variant-numeric")
 
 private fun fontVariantDeclarations(value: String, important: Boolean): List<Declaration> {
@@ -1812,6 +1959,30 @@ private fun fontVariantDeclarations(value: String, important: Boolean): List<Dec
     return listOf(legacy, Declaration("font-variant-ligatures", ligatures, important), Declaration("font-variant-numeric", numeric, important))
 }
 
+private fun nextFontToken(source: String, start: Int): Pair<String, Int>? {
+    var i = start
+    while (i < source.length && source[i].isWhitespace()) i++
+    if (i >= source.length || source[i] == '/') return null
+    val tokenStart = i
+    var depth = 0
+    while (i < source.length) {
+        val c = source[i]
+        if (depth == 0 && (c.isWhitespace() || c == '/')) break
+        when (c) {
+            '(' -> depth++
+            ')' -> if (--depth < 0) return null
+        }
+        i++
+    }
+    if (depth != 0 || i == tokenStart) return null
+    return source.substring(tokenStart, i) to i
+}
+
+private val fontStretchKeywords = setOf(
+    "ultra-condensed", "extra-condensed", "condensed", "semi-condensed",
+    "semi-expanded", "expanded", "extra-expanded", "ultra-expanded",
+)
+
 private fun fontDeclarations(value: String, important: Boolean): List<Declaration>? {
     cssWideKeyword(value)?.let { keyword ->
         return fontShorthandProperties.map { Declaration(it, keyword, important) }
@@ -1820,10 +1991,9 @@ private fun fontDeclarations(value: String, important: Boolean): List<Declaratio
     var position = 0
     var qualifiers = 0
     while (true) {
-        val token = fontShorthandToken.find(value, position) ?: return null
-        if (value.substring(position, token.range.first).any { !it.isWhitespace() }) return null
-        position = token.range.last + 1
-        val word = token.value.lowercase()
+        val (rawToken, nextPos) = nextFontToken(value, position) ?: return null
+        position = nextPos
+        val word = rawToken.lowercase()
         val number = cssNumericValue(word)
         if (cssWideKeyword(word) != null) return null
         if ((number == null || number == 0.0) && validStyleValue("font-size", word)) {
@@ -1836,17 +2006,17 @@ private fun fontDeclarations(value: String, important: Boolean): List<Declaratio
             word == "italic" || word == "oblique" -> "font-style"
             word == "small-caps" -> "font-variant"
             validStyleValue("font-weight", word) -> "font-weight"
-            word in setOf("ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "semi-expanded", "expanded", "extra-expanded", "ultra-expanded") -> "font-stretch"
+            word in fontStretchKeywords -> "font-stretch"
             else -> return null
         }
         var propertyValue = word
         if (word == "oblique") {
-            val angle = fontShorthandToken.find(value, position)
-            if (angle != null && angle.range.first > position && value.substring(position, angle.range.first).all(Char::isWhitespace)) {
-                val candidate = "$word ${angle.value.lowercase()}"
-                if (cssNumericValue(angle.value) == null && validStyleValue("font-style", candidate)) {
+            val angle = nextFontToken(value, position)
+            if (angle != null) {
+                val candidate = "$word ${angle.first.lowercase()}"
+                if (cssNumericValue(angle.first) == null && validStyleValue("font-style", candidate)) {
                     propertyValue = candidate
-                    position = angle.range.last + 1
+                    position = angle.second
                 }
             }
         }
@@ -1855,12 +2025,10 @@ private fun fontDeclarations(value: String, important: Boolean): List<Declaratio
     var family = value.substring(position).trimStart()
     if (family.startsWith('/')) {
         val lineHeight = family.substring(1).trimStart()
-        val end = lineHeight.indexOfFirst(Char::isWhitespace)
-        if (end < 0) return null
-        val height = lineHeight.substring(0, end)
+        val (height, heightEnd) = nextFontToken(lineHeight, 0) ?: return null
         if (!validStyleValue("line-height", height) || cssWideKeyword(height) != null) return null
         values["line-height"] = height
-        family = lineHeight.substring(end).trimStart()
+        family = lineHeight.substring(heightEnd).trimStart()
     }
     if (svgFontFamilies(family) == null) return null
     values["font-family"] = family
@@ -1934,7 +2102,7 @@ private fun verticalAlignDeclarations(value: String, important: Boolean): List<D
             token in alignmentBaselineValues && alignment == null -> alignment = token
             (token == "first" || token == "last") && !hasSource -> hasSource = true
             shift == null && (token == "sub" || token == "super" ||
-                (cssNumericValue(token)?.let { it == 0.0 } ?: svgLength(token, 100f, Float.NaN).isFinite())
+                (cssNumericValue(token)?.let { it == 0.0 } ?: svgLength(token, 100f, Float.NaN, viewport = geometryValidationViewport).isFinite())
             ) -> shift = token
             else -> return null
         }
@@ -2033,7 +2201,11 @@ private fun validStyleValue(property: String, value: String, substituted: Boolea
         "text-decoration-style" -> svgTextDecorationStyle(keyword) != null
         "viewport-fill" -> keyword == "none" || svgColor(value) != null
         "fill", "stroke" -> keyword == "none" || keyword == "context-fill" || keyword == "context-stroke" ||
-            value.startsWith("url(", ignoreCase = true) || svgColor(value) != null
+            (value.startsWith("url(", ignoreCase = true) && validSvgPaintUrl(value)) || svgColor(value) != null
+        "display" -> keyword in validDisplayValues
+        "marker-start", "marker-mid", "marker-end" -> keyword == "none" || svgUrlHref(value) != null
+        "font-stretch" -> keyword == "normal" || keyword in fontStretchKeywords ||
+            (value.endsWith('%') && cssNumericValue(value.dropLast(1))?.let { it > 0.0 } == true)
         "visibility" -> keyword == "visible" || keyword == "hidden" || keyword == "collapse"
         "overflow" -> keyword == "visible" || keyword == "hidden" || keyword == "scroll" || keyword == "auto" || keyword == "clip"
         "text-overflow" -> keyword == "clip" || keyword == "ellipsis"
@@ -2071,10 +2243,10 @@ private fun validStyleValue(property: String, value: String, substituted: Boolea
         "mix-blend-mode" -> keyword == "normal" || svgBlendMode(value) != null
         "isolation" -> keyword == "auto" || keyword == "isolate"
         // Keep the SVG Tiny reference extension's existing error handling at the point of use.
-        "transform" -> isSvgTransformReference(value) || validSvgTransform(value)
         "translate" -> validCssTranslate(value)
         "rotate" -> validCssRotate(value)
         "scale" -> validCssScale(value)
+        "transform" -> isSvgTransformReference(value) || validSvgTransform(value)
         "transform-origin" -> svgTransformOrigin(value) != null
         "transform-box" -> when (keyword) {
             "content-box", "border-box", "fill-box", "stroke-box", "view-box" -> true
@@ -2085,20 +2257,20 @@ private fun validStyleValue(property: String, value: String, substituted: Boolea
         "r" -> validGeometryLength(value, nonNegative = true, cssUnits = substituted)
         "x", "y", "cx", "cy", "x1", "y1", "x2", "y2" ->
             !substituted && '(' !in value || validGeometryLength(value, nonNegative = false, cssUnits = substituted)
-        "stroke-width" -> !substituted || validGeometryLength(value, nonNegative = true)
+        "stroke-width" -> validGeometryLength(value, nonNegative = true)
         "stroke-dasharray" -> keyword == "none" || validStrokeDashArray(value)
         "stroke-dashoffset" -> validGeometryLength(value, nonNegative = false)
         "stroke-linecap" -> keyword == "butt" || keyword == "round" || keyword == "square"
         "stroke-linejoin" -> keyword == "miter" || keyword == "round" || keyword == "bevel" ||
             keyword == "miter-clip" || keyword == "arcs"
         "stroke-miterlimit" -> cssNumericValue(value)?.let { it >= 1.0 } == true ||
-            value.endsWith(')') && svgLength(value, 0f, Float.NaN) >= 1f
+            value.endsWith(')') && cssNumberMath(value)?.let { it >= 1.0 } == true
         "points" -> !substituted || try {
             svgNumbers(value).let { it.size % 2 == 0 && it.all(Float::isFinite) }
         } catch (_: IllegalArgumentException) {
             false
         }
-        "font-size" -> keyword in fontSizeKeywords || svgLength(value, 1f, Float.NaN) >= 0f
+        "font-size" -> keyword in fontSizeKeywords || svgLength(value, 1f, Float.NaN, viewport = geometryValidationViewport) >= 0f
         "font-size-adjust" -> keyword == "none" || svgFontSizeAdjust(value) != null
         "font-family" -> svgFontFamilies(value) != null
         "font-style" -> keyword == "normal" || keyword == "italic" || keyword == "oblique" ||
@@ -2122,21 +2294,22 @@ private fun validStyleValue(property: String, value: String, substituted: Boolea
         "line-increment" -> keyword == "auto" || cssNumericValue(value)?.let { it >= 0.0 && it.toFloat().isFinite() } == true
         "inline-size" -> keyword == "auto" || validGeometryLength(value, nonNegative = true)
         "path-length" -> keyword == "none" || !value.endsWith('%') &&
-            (cssNumericValue(value)?.let { it == 0.0 } ?: (svgLength(value, 0f, Float.NaN) >= 0f))
+            (cssNumericValue(value)?.let { it == 0.0 } ?: (svgLength(value, 0f, Float.NaN, viewport = geometryValidationViewport) >= 0f))
         "line-height" -> when {
             keyword == "normal" -> true
-            value.endsWith(')') -> svgLength(value, 100f, Float.NaN).isFinite()
-            else -> svgLength(value, 100f, Float.NaN) >= 0f
+            value.endsWith(')') -> svgLength(value, 100f, Float.NaN, viewport = geometryValidationViewport).isFinite()
+            else -> svgLength(value, 100f, Float.NaN, viewport = geometryValidationViewport) >= 0f
         }
-        "letter-spacing", "word-spacing" -> keyword == "normal" || svgLength(value, 100f, Float.NaN).isFinite()
+        "letter-spacing", "word-spacing" -> keyword == "normal" || svgLength(value, 100f, Float.NaN, viewport = geometryValidationViewport).isFinite()
         "font-kerning" -> keyword == "auto" || keyword == "normal" || keyword == "none"
+        "font-variant-caps" -> svgCapsFeatures(value) != null
         "font-variant-ligatures" -> svgLigatureFeatures(value) != null
         "font-variant-numeric" -> svgNumericFeatures(value) != null
         "font-feature-settings" -> svgOpenTypeFeatures(value) != null
         "font-variation-settings" -> svgFontVariations(value) != null
-        "kerning" -> keyword == "auto" || keyword == "normal" || svgLength(value, 100f, Float.NaN).isFinite()
+        "kerning" -> keyword == "auto" || keyword == "normal" || svgLength(value, 100f, Float.NaN, viewport = geometryValidationViewport).isFinite()
         "baseline-shift" -> keyword == "baseline" || keyword == "sub" || keyword == "super" ||
-            svgLength(value, 100f, Float.NaN).isFinite()
+            svgLength(value, 100f, Float.NaN, viewport = geometryValidationViewport).isFinite()
         "enable-background" -> keyword == "accumulate" || svgBackgroundCoordinates(value) != null
         "font-weight" -> keyword == "normal" || keyword == "bold" || keyword == "bolder" || keyword == "lighter" ||
             cssNumericValue(value)?.let { it in 1.0..1000.0 } == true
@@ -2158,9 +2331,28 @@ private fun cssPath(value: String): String? {
     return path.takeIf { cursor.ended }
 }
 
-private fun computeFontSize(value: String, parent: SvgStyle?): String {
+private val validDisplayValues = setOf(
+    "none", "inline", "block", "inline-block", "contents", "flow-root",
+    "flex", "inline-flex", "grid", "inline-grid",
+    "table", "inline-table", "table-row-group", "table-header-group", "table-footer-group",
+    "table-row", "table-column-group", "table-column", "table-cell", "table-caption",
+    "list-item", "run-in",
+)
+
+private fun validSvgPaintUrl(value: String): Boolean {
+    val paint = svgPaintUrl(value) ?: return false
+    val fallback = paint.fallback
+    if (fallback.isEmpty()) return true
+    return fallback.equals("none", ignoreCase = true) || svgColor(fallback) != null
+}
+
+private fun computeFontSize(value: String, parent: SvgStyle?, mediaViewport: SvgViewport?): String {
     val inherited = parent?.get("font-size")?.toFloatOrNull() ?: 16f
-    val remViewport = SvgViewport(0f, 0f, rootFontSize = parent?.rootFontSize ?: 16f)
+    val remViewport = SvgViewport(
+        mediaViewport?.cssWidth ?: 0f,
+        mediaViewport?.cssHeight ?: 0f,
+        rootFontSize = parent?.rootFontSize ?: 16f,
+    )
     val size = when (value.lowercase()) {
         "xx-small" -> 9f
         "x-small" -> 10f
@@ -2177,10 +2369,18 @@ private fun computeFontSize(value: String, parent: SvgStyle?): String {
     return (size.takeIf { it.isFinite() && it >= 0f } ?: inherited).toString()
 }
 
-private fun computeFontRelativeLength(value: String, fontSize: String?, rootFontSize: Float?): String {
-    if (!value.endsWith("em", true) && !value.endsWith("ex", true) && !value.endsWith("ch", true)) return value
+private fun computeFontRelativeLength(value: String, fontSize: String?, rootFontSize: Float?, mediaViewport: SvgViewport?): String {
+    val hasFontUnit = value.endsWith("em", true) || value.endsWith("ex", true) || value.endsWith("ch", true) ||
+        value.endsWith("cap", true) || value.endsWith("ic", true) || value.endsWith("lh", true) ||
+        (value.endsWith(')') && '%' !in value)
+    if (!hasFontUnit) return value
     val size = fontSize?.toFloatOrNull() ?: 16f
-    val length = svgLength(value, size, Float.NaN, size, SvgViewport(0f, 0f, rootFontSize = rootFontSize ?: size))
+    val viewport = SvgViewport(
+        mediaViewport?.cssWidth ?: 0f,
+        mediaViewport?.cssHeight ?: 0f,
+        rootFontSize = rootFontSize ?: size,
+    )
+    val length = svgLength(value, size, Float.NaN, size, viewport)
     return if (length.isFinite()) length.toString() else value
 }
 
@@ -2214,6 +2414,9 @@ private val namedColors = """
     infobackground=ffffe1 infotext=000000 menu=f0f0f0 menutext=000000 scrollbar=c8c8c8 threedface=f0f0f0
     threeddarkshadow=696969 threedhighlight=ffffff threedlightshadow=e3e3e3 threedshadow=a0a0a0
     window=ffffff windowframe=646464 windowtext=000000
+    canvas=ffffff canvastext=000000 linktext=0000ee visitedtext=551a8b activetext=ff0000 buttonborder=767676
+    field=ffffff fieldtext=000000 selecteditem=0078d7 selecteditemtext=ffffff mark=ffff00 marktext=000000
+    accentcolor=0078d7 accentcolortext=ffffff
     aliceblue=f0f8ff antiquewhite=faebd7 aqua=00ffff aquamarine=7fffd4 azure=f0ffff beige=f5f5dc bisque=ffe4c4
     black=000000 blanchedalmond=ffebcd blue=0000ff blueviolet=8a2be2 brown=a52a2a burlywood=deb887 cadetblue=5f9ea0
     chartreuse=7fff00 chocolate=d2691e coral=ff7f50 cornflowerblue=6495ed cornsilk=fff8dc crimson=dc143c cyan=00ffff
@@ -2241,55 +2444,85 @@ private val namedColors = """
     entry.substring(0, equals) to (entry.substring(equals + 1).toInt(16) or (0xff shl 24))
 }
 
-internal fun svgColor(value: String?, currentColor: Int = Color.BLACK): Int? {
+private val darkSystemColors = mapOf(
+    "canvas" to (0xff121212.toInt()),
+    "canvastext" to (0xffffffff.toInt()),
+    "field" to (0xff1e1e1e.toInt()),
+    "fieldtext" to (0xffffffff.toInt()),
+    "buttonface" to (0xff2b2b2b.toInt()),
+    "buttontext" to (0xffffffff.toInt()),
+    "buttonborder" to (0xff8e8e8e.toInt()),
+    "linktext" to (0xff9e9eff.toInt()),
+    "visitedtext" to (0xffd0adf0.toInt()),
+    "activetext" to (0xffff6e6e.toInt()),
+)
+
+internal fun svgColor(value: String?, currentColor: Int = Color.BLACK, darkMode: Boolean = false): Int? {
     val color = value?.trim() ?: return null
     val alternate = svgIccSuffixStart(color)
     val fallback = if (alternate < 0) color else color.substring(0, alternate).trimEnd()
-    return parseColor(fallback.lowercase(), currentColor, 0)
+    return parseColor(fallback.lowercase(), currentColor, 0, darkMode)
 }
 
 internal fun svgStyleColor(style: SvgStyle, property: String): Int? {
     val value = style[property] ?: return null
-    val current = if (property != "color" && value.contains("currentColor", ignoreCase = true)) svgColor(style["color"]) else null
-    return svgColor(value, current ?: Color.BLACK)
+    val current = if (property != "color" && value.contains("currentColor", ignoreCase = true)) {
+        svgColor(style["color"], darkMode = style.darkMode)
+    } else null
+    return svgColor(value, current ?: Color.BLACK, darkMode = style.darkMode)
 }
 
-private fun parseColor(color: String, currentColor: Int, depth: Int): Int? {
+private fun parseColor(color: String, currentColor: Int, depth: Int, darkMode: Boolean): Int? {
     return when {
         color == "none" -> null
         color == "currentcolor" -> currentColor
         color == "transparent" -> Color.TRANSPARENT
         color.startsWith('#') -> cssHexColor(color.drop(1))
+        color.startsWith("light-dark(") && color.endsWith(')') && depth < 16 -> {
+            val cursor = CssCursor(color.substring(11, color.lastIndex))
+            val lightRaw = cursor.until(",").trim()
+            if (cursor.take() != ',') return null
+            val darkRaw = cursor.until(",").trim()
+            if (!cursor.ended) return null
+            val light = parseColor(lightRaw, currentColor, depth + 1, darkMode = false) ?: return null
+            val dark = parseColor(darkRaw, currentColor, depth + 1, darkMode = true) ?: return null
+            if (darkMode) dark else light
+        }
         color.startsWith("color-mix(") && color.endsWith(')') && depth < 16 -> {
             val cursor = CssCursor(color.substring(10, color.lastIndex))
             val method = cursor.until(",").trim().split(cssWhitespace)
             if (cursor.take() != ',' || method.first() != "in" || method.size != 2 && method.size != 4) return null
             val hue = method.getOrNull(2)
             if (hue != null && (method[3] != "hue" || hue !in hueMethods)) return null
-            val first = mixStop(cursor.until(",").trim(), currentColor, depth + 1) ?: return null
+            val first = mixStop(cursor.until(",").trim(), currentColor, depth + 1, darkMode) ?: return null
             if (cursor.take() != ',') return null
-            val second = mixStop(cursor.until(",").trim(), currentColor, depth + 1) ?: return null
+            val second = mixStop(cursor.until(",").trim(), currentColor, depth + 1, darkMode) ?: return null
             if (!cursor.ended) return null
             val left = first.second ?: (1.0 - (second.second ?: 0.5))
             svgMixColors(method[1], hue, first.first, second.first, left, second.second ?: (1.0 - left))
         }
         color.endsWith(')') -> cssFunctionalColor(color)
+        darkMode && color in darkSystemColors -> darkSystemColors[color]
         else -> namedColors[color]
     }
 }
 
 private val hueMethods = setOf("shorter", "longer", "increasing", "decreasing")
 
-private fun mixStop(value: String, currentColor: Int, depth: Int): Pair<Int, Double?>? {
+private fun mixStop(value: String, currentColor: Int, depth: Int, darkMode: Boolean): Pair<Int, Double?>? {
     val cursor = CssCursor(value)
     val token = cursor.until(" \t\n\r\u000c")
-    if (cursor.ended) return (parseColor(token, currentColor, depth) ?: return null) to null
+    if (cursor.ended) return (parseColor(token, currentColor, depth, darkMode) ?: return null) to null
     val rest = value.substring(cursor.position).trim()
-    val percentFirst = token.endsWith('%')
-    val weight = if (percentFirst) token else rest
-    if (!weight.endsWith('%')) return null
-    val amount = cssNumericValue(weight.dropLast(1))?.takeIf { it in 0.0..100.0 } ?: return null
-    val color = parseColor(if (percentFirst) rest else token, currentColor, depth) ?: return null
+    fun percentAmount(raw: String): Double? = when {
+        raw.endsWith(')') -> cssDimensionMath(raw) { v, u -> if (u == "%") v else null }?.takeIf { it in 0.0..100.0 }
+        raw.endsWith('%') -> cssNumericValue(raw.dropLast(1))?.takeIf { it in 0.0..100.0 }
+        else -> null
+    }
+    val firstAmount = percentAmount(token)
+    val secondAmount = if (firstAmount == null) percentAmount(rest) else null
+    val amount = firstAmount ?: secondAmount ?: return null
+    val color = parseColor(if (firstAmount != null) rest else token, currentColor, depth, darkMode) ?: return null
     return color to amount / 100
 }
 
@@ -2316,20 +2549,20 @@ private fun cssFunctionalColor(color: String): Int? {
     val lab = oklab || function == "lab" || function == "lch"
     if (!rgb && !hsl && !predefined && !lab && function != "hwb") return null
     val body = color.substring(opening + 1, color.lastIndex).trim()
-    val legacy = ',' in body
+    val legacy = hasTopLevelChar(body, ',')
     val channels: List<String>
     val alpha: Double
     if (legacy) {
         if (!rgb && !hsl) return null
-        val values = body.split(',', limit = 5).map(String::trim)
+        val values = splitTopLevel(body, ',', limit = 5) ?: return null
         if (values.size !in 3..4) return null
         channels = values
         alpha = if (values.size == 4) cssFraction(values[3]) ?: return null else 1.0
     } else {
-        val slash = body.indexOf('/')
+        val slash = indexOfTopLevelChar(body, '/')
         val components = if (slash < 0) body else body.substring(0, slash).trimEnd()
         val count = if (predefined) 4 else 3
-        channels = components.split(cssWhitespace, limit = count + 1)
+        channels = splitColorTokens(components, limit = count + 1) ?: return null
         if (channels.size != count) return null
         alpha = if (slash < 0) 1.0 else cssFraction(body.substring(slash + 1).trim(), allowNone = true) ?: return null
     }
@@ -2395,8 +2628,68 @@ internal fun cssHueColor(hue: Double, chroma: Double, base: Double, alpha: Doubl
     return Color.argb(cssByte(alpha), cssByte(base + r), cssByte(base + g), cssByte(base + b))
 }
 
+private fun hasTopLevelChar(source: String, target: Char): Boolean = indexOfTopLevelChar(source, target) >= 0
+
+private fun indexOfTopLevelChar(source: String, target: Char): Int {
+    var depth = 0
+    for (i in source.indices) {
+        when (source[i]) {
+            '(' -> depth++
+            ')' -> if (depth > 0) depth--
+            target -> if (depth == 0) return i
+        }
+    }
+    return -1
+}
+
+private fun splitTopLevel(source: String, delimiter: Char, limit: Int): List<String>? {
+    val result = ArrayList<String>(minOf(limit, 4))
+    var start = 0
+    var depth = 0
+    for (i in source.indices) {
+        when (source[i]) {
+            '(' -> depth++
+            ')' -> if (--depth < 0) return null
+            delimiter -> if (depth == 0) {
+                if (result.size >= limit) return null
+                result.add(source.substring(start, i).trim())
+                start = i + 1
+            }
+        }
+    }
+    if (depth != 0) return null
+    result.add(source.substring(start).trim())
+    return result
+}
+
+private fun splitColorTokens(source: String, limit: Int): List<String>? {
+    val result = ArrayList<String>(minOf(limit, 4))
+    var i = 0
+    while (i < source.length) {
+        while (i < source.length && source[i].cssSpace()) i++
+        if (i >= source.length) break
+        if (result.size >= limit) return null
+        val start = i
+        var depth = 0
+        while (i < source.length) {
+            val c = source[i]
+            if (depth == 0 && c.cssSpace()) break
+            when (c) {
+                '(' -> depth++
+                ')' -> if (--depth < 0) return null
+            }
+            i++
+        }
+        if (depth != 0) return null
+        result.add(source.substring(start, i))
+    }
+    return result
+}
+
 private fun cssColorChannel(value: String, percentRange: Double): Double? = when {
     value == "none" -> 0.0
+    value.endsWith(')') -> cssDimensionMath(value) { v, u -> if (u == "%") v / 100 * percentRange else null }
+        ?: cssNumberMath(value)
     value.endsWith('%') -> cssNumericValue(value.dropLast(1))?.let { it / 100 * percentRange }?.takeIf(Double::isFinite)
     else -> cssNumericValue(value)
 }
@@ -2440,6 +2733,12 @@ internal fun svgFontSizeAdjust(value: String?): SvgFontSizeAdjust? {
 
 private fun cssFraction(value: String, scale: Double = 1.0, allowNone: Boolean = false): Double? {
     if (allowNone && value == "none") return 0.0
+    if (value.endsWith(')')) {
+        val evaluated = cssDimensionMath(value) { v, u -> if (u == "%") v / 100.0 else null }
+            ?: cssNumberMath(value)?.div(scale)
+            ?: return null
+        return evaluated.coerceIn(0.0, 1.0)
+    }
     val percent = value.endsWith('%')
     val number = cssNumericValue(if (percent) value.dropLast(1) else value) ?: return null
     return (number / if (percent) 100.0 else scale).coerceIn(0.0, 1.0)
@@ -2463,6 +2762,12 @@ internal fun SvgStyle.explicitObliqueSkew(): Float? {
 internal fun svgAngleDegrees(value: String): Double? = cssAngleDegrees(value, normalize = true)
 
 internal fun cssAngleDegrees(value: String, normalize: Boolean): Double? {
+    if (value.endsWith(')')) {
+        val raw = cssAngleMathDegrees(value) ?: return null
+        if (!normalize) return raw
+        val degrees = raw % 360.0
+        return if (degrees < 0.0) degrees + 360.0 else degrees
+    }
     val (number, period) = when {
         value.endsWith("turn") -> value.dropLast(4) to 1.0
         value.endsWith("grad") -> value.dropLast(4) to 400.0
@@ -2543,8 +2848,9 @@ internal fun svgGradient(
             create = { ink, positions, _ -> RadialGradient(cx, cy, radius, ink, positions, spread) }
         } else {
             val distance = hypot(fx.toDouble() - cx, fy.toDouble() - cy)
-            if (colors.size > 1 && focalRadius == 0f && abs(distance - radius) <= radius * 1e-6) {
-                // SVG 2 §14.2.3.2: a repeat or reflect ramp collapses to its weighted mean beyond the tangent.
+            val tangent = abs(distance + focalRadius - radius) <= maxOf(1e-5, radius * 1e-6)
+            if (colors.size > 1 && focalRadius == 0f && tangent) {
+                // SVG 2 §14.2.3.2: repeat and reflect ramps collapse to their weighted mean beyond the tangent.
                 tangentOutside = when (spread) {
                     Shader.TileMode.REPEAT, Shader.TileMode.MIRROR -> averageGradientColor(colors, offsets, linearRgb)
                     Shader.TileMode.CLAMP -> colors.last()

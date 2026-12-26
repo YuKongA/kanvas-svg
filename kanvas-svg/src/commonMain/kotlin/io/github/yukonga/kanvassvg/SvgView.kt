@@ -21,7 +21,7 @@ internal fun SvgDocument.resolveView(fragment: String): SvgView {
             attributes["transform"]?.let(::svgTransform),
         )
     }
-    val id = xpointerId.matchEntire(name)?.groupValues?.get(2) ?: name
+    val id = xpointerId.matchEntire(name)?.let { it.groupValues[2].ifEmpty { it.groupValues[3] } } ?: name
     val target = requireNotNull(ids[id]) { "Unknown SVG fragment" }
     // An SVG 2 <view> overrides attributes on the document root, not on its immediate viewport.
     val view = target.takeIf { it.name == "view" }
@@ -46,19 +46,19 @@ internal class SvgAspectRatio private constructor(val align: SvgViewportAlignmen
 
         fun parse(value: String?, allowDefer: Boolean = false): SvgAspectRatio? {
             val input = CssCursor(value ?: return null)
-            input.skipSpaceAndComments()
+            input.skipSpace()
             var keyword = input.name() ?: return null
             val defer = allowDefer && keyword == "defer"
             if (defer) {
-                input.skipSpaceAndComments()
+                input.skipSpace()
                 keyword = input.name() ?: return null
             }
             val align = SvgViewportAlignment.entries.firstOrNull { it.keyword == keyword } ?: return null
-            input.skipSpaceAndComments()
+            input.skipSpace()
             val slice = if (input.ended) false else {
                 val mode = input.name()
                 if (mode != "meet" && mode != "slice") return null
-                input.skipSpaceAndComments()
+                input.skipSpace()
                 if (!input.ended) return null
                 mode == "slice"
             }
@@ -71,7 +71,7 @@ internal class SvgAspectRatio private constructor(val align: SvgViewportAlignmen
     }
 }
 
-private val xpointerId = Regex("""xpointer\(id\((['"])(.*?)\1\)\)""")
+private val xpointerId = Regex("""xpointer\(id\((?:(['"])(.*?)\1|([^)'"\s]+))\)\)""")
 
 private fun parseViewAttributes(fragment: String): Map<String, String> {
     require(fragment.endsWith(')')) { "Unclosed SVG view" }

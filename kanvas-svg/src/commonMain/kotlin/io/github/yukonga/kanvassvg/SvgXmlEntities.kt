@@ -79,9 +79,16 @@ internal fun decodeSvgXml(bytes: ByteArray): String = try {
 private fun svgXmlLead(bytes: ByteArray): Int =
     (bytes[0].toInt() and 255) shl 8 or (bytes[1].toInt() and 255)
 
-private fun svgIsUtf16(bytes: ByteArray): Boolean = bytes.size >= 2 && when (svgXmlLead(bytes)) {
-    0xfffe, 0xfeff, 0x3c00, 0x003c -> true
-    else -> false
+private fun svgIsUtf16(bytes: ByteArray): Boolean {
+    if (bytes.size < 2) return false
+    // Do not misclassify UTF-32LE BOM (FF FE 00 00) as UTF-16LE.
+    if (bytes.size >= 4 && bytes[0] == 0xff.toByte() && bytes[1] == 0xfe.toByte() &&
+        bytes[2] == 0.toByte() && bytes[3] == 0.toByte()
+    ) return false
+    return when (svgXmlLead(bytes)) {
+        0xfffe, 0xfeff, 0x3c00, 0x003c -> true
+        else -> false
+    }
 }
 
 private fun svgHasUtf8Bom(bytes: ByteArray): Boolean = bytes.size >= 3 &&
@@ -119,7 +126,9 @@ internal fun expandSvgXmlEntities(source: String, input: SvgInput, maxBytes: Int
     }
     prolog.skipSpace()
     if (!prolog.consume("[")) return null
-    require(input == SvgInput.Static && root == "svg") { "Internal SVG DTD declarations require static input" }
+    require(input == SvgInput.Static && (root == "svg" || root.endsWith(":svg"))) {
+        "Internal SVG DTD declarations require static input"
+    }
     val definitions = HashMap<String, String>()
     val declaredIdAttributes = HashMap<String, String>()
     while (true) {

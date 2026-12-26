@@ -1,6 +1,7 @@
 package io.github.yukonga.kanvassvg
 
 internal fun matchesCssMedia(source: String, viewport: SvgViewport?, darkMode: Boolean): Boolean {
+    if (source.isBlank()) return true
     val list = CssCursor(source)
     val conditions = CssConditions { function, value ->
         if (function != null) Truth.Unknown else mediaFeature(value.lowercase(), viewport, darkMode)
@@ -96,7 +97,9 @@ private fun mediaFeature(source: String, viewport: SvgViewport?, darkMode: Boole
     val cursor = CssCursor(source)
     val left = cursor.until(":<>=").trimEnd()
     if (cursor.ended) return when (left) {
-        "prefers-color-scheme" -> Truth.Yes
+        "prefers-color-scheme", "color-gamut", "dynamic-range" -> Truth.Yes
+        "scripting", "hover", "any-hover", "pointer", "any-pointer", "update",
+        "prefers-reduced-motion", "prefers-contrast", "forced-colors" -> Truth.No
         "orientation" -> if (viewport == null) Truth.Unknown else Truth.Yes
         else -> mediaNumber(left, viewport)?.let { truth(it != 0.0) } ?: Truth.Unknown
     }
@@ -116,6 +119,51 @@ private fun mediaFeature(source: String, viewport: SvgViewport?, darkMode: Boole
                     "landscape" -> truth(viewport.cssHeight < viewport.cssWidth)
                     else -> Truth.Unknown
                 }
+            }
+            "scripting" -> when (value) {
+                "none" -> Truth.Yes
+                "initial-only", "enabled" -> Truth.No
+                else -> Truth.Unknown
+            }
+            "hover", "any-hover" -> when (value) {
+                "none" -> Truth.Yes
+                "hover" -> Truth.No
+                else -> Truth.Unknown
+            }
+            "pointer", "any-pointer" -> when (value) {
+                "none" -> Truth.Yes
+                "coarse", "fine" -> Truth.No
+                else -> Truth.Unknown
+            }
+            "update" -> when (value) {
+                "none" -> Truth.Yes
+                "slow", "fast" -> Truth.No
+                else -> Truth.Unknown
+            }
+            "color-gamut" -> when (value) {
+                "srgb" -> Truth.Yes
+                "p3", "rec2020" -> Truth.No
+                else -> Truth.Unknown
+            }
+            "dynamic-range" -> when (value) {
+                "standard" -> Truth.Yes
+                "high" -> Truth.No
+                else -> Truth.Unknown
+            }
+            "prefers-reduced-motion" -> when (value) {
+                "no-preference" -> Truth.Yes
+                "reduce" -> Truth.No
+                else -> Truth.Unknown
+            }
+            "prefers-contrast" -> when (value) {
+                "no-preference" -> Truth.Yes
+                "more", "less", "custom" -> Truth.No
+                else -> Truth.Unknown
+            }
+            "forced-colors" -> when (value) {
+                "none" -> Truth.Yes
+                "active" -> Truth.No
+                else -> Truth.Unknown
             }
             else -> when {
                 left.startsWith("min-") -> compareMedia(left.drop(4), ">=", value, viewport)
