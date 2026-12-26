@@ -79,10 +79,14 @@ private class AndroidTextRun(
         try {
             for (draw in draws) {
                 if (draw.colored != colored) continue
-                if (shader != null && inverse != null && draw.transform.invert(inverse)) {
-                    // Keep SVG paint coordinates fixed while positioning the glyph on the canvas.
-                    if (shaderMatrix != null) inverse.preConcat(shaderMatrix)
-                    shader.setLocalMatrix(inverse)
+                if (shader != null && inverse != null) {
+                    if (draw.transform.invert(inverse)) {
+                        // Keep SVG paint coordinates fixed while positioning the glyph on the canvas.
+                        if (shaderMatrix != null) inverse.preConcat(shaderMatrix)
+                        shader.setLocalMatrix(inverse)
+                    } else {
+                        shader.setLocalMatrix(shaderMatrix)
+                    }
                 }
                 val save = canvas.save()
                 try {
@@ -227,6 +231,8 @@ private class LegacyGlyphs(
         paint.letterSpacing = font.letterSpacing
         paint.wordSpacing = font.wordSpacing
         paint.fontFeatureSettings = font.fontFeatureSettings
+        paint.fontVariationSettings = font.fontVariationSettings
+        paint.isFakeBoldText = font.isFakeBoldText
         canvas.drawTextRun(run.text, start, end, 0, run.length, 0f, 0f, run.rtl, paint)
     }
 }
@@ -255,17 +261,26 @@ private class LegacyTextShaping {
 }
 
 private inline fun Font.forEachTable(visit: (ByteBuffer, Int) -> Unit) {
-    // Read the public font buffer's OpenType table directory, including collection faces.
+    // Read the public font buffer's OpenType table directory with bounds checks, including collection faces.
     val data = buffer
-    val header = if (data.getInt(0) == 0x74746366) data.getInt(12 + ttcIndex * 4) else 0 // ttcf
+    val limit = data.limit()
+    if (limit < 12) return
+    val header = if (data.getInt(0) == 0x74746366) { // ttcf
+        val offsetPos = 12 + ttcIndex * 4
+        if (ttcIndex < 0 || offsetPos + 4 > limit) return
+        data.getInt(offsetPos)
+    } else 0
+    if (header < 0 || header + 12 > limit) return
     val tables = data.getShort(header + 4).toInt() and 0xffff
-    for (index in 0 until tables) visit(data, header + 12 + index * 16)
+    val maxTables = (limit - (header + 12)) / 16
+    val count = minOf(tables, maxTables)
+    for (index in 0 until count) visit(data, header + 12 + index * 16)
 }
 
 private fun isColorFont(font: Font): Boolean {
     font.forEachTable { data, entry ->
         when (data.getInt(entry)) {
-            0x43424454, 0x73626978, 0x434f4c52 -> return true // CBDT, sbix, COLR
+            0x43424454, 0x73626978, 0x434f4c52, 0x53564720 -> return true // CBDT, sbix, COLR, SVG
         }
     }
     return false
@@ -324,7 +339,7 @@ private class SvgTextLayout(
             character.dx != 0f || character.dy != 0f || character.rotate != characters[index - 1].rotate
         }
     }
-    private val adjustments = ArrayList<TextLengthAdjustment>()
+    private val adjustments = ArrayList<SvgTextLengthAdjustment>()
     private val fragments = ArrayList<TextFragment>()
     private lateinit var rootScope: TextScope
     private var hasBidiScopes = false
@@ -464,9 +479,10 @@ private class SvgTextLayout(
         val adjustment = if (textLength.isNaN()) {
             null
         } else {
-            TextLengthAdjustment(textLength, node["lengthAdjust"] == "spacingAndGlyphs", parent?.adjustment)
+            SvgTextLengthAdjustment(textLength, node["lengthAdjust"] == "spacingAndGlyphs", parent?.adjustment)
         }
         val onPath = if (node.name == "textPath") {
+            if (parent?.onPath != null) return
             val curve = curves.resolve(node) ?: return
             if (curve.length <= 0f) return
             val offset = svgTextPathOffset(node["startOffset"], curve.length, curve.declaredLength, font.size, viewport)
@@ -524,7 +540,7 @@ private class SvgTextLayout(
     }
 
     private fun textScope(
-        style: SvgStyle, font: TextFont, positions: SvgTextPositions?, adjustment: TextLengthAdjustment?,
+        style: SvgStyle, font: TextFont, positions: SvgTextPositions?, adjustment: SvgTextLengthAdjustment?,
         onPath: TextOnPath?, parent: TextScope?,
     ): TextScope {
         require(font.size in 0f..MAX_TEXT_FONT_SIZE) { "SVG text font size exceeds its limit" }
@@ -595,11 +611,13 @@ private class SvgTextLayout(
         return height * 0.5f + (center - scope.baseline) * lineAdvanceSign
     }
 
-    private fun collectText(content: String, scope: TextScope, ignoreIndentation: Boolean = true) {
-        require(content.length <= MAX_TEXT_SOURCE_UNITS - sourceUnits) { "SVG text source exceeds its limit" }
-        sourceUnits += content.length
+    private fun collectText(rawContent: String, scope: TextScope, ignoreIndentation: Boolean = true) {
+        require(rawContent.length <= MAX_TEXT_SOURCE_UNITS - sourceUnits) { "SVG text source exceeds its limit" }
+        sourceUnits += rawContent.length
         val hasCssCollapse = scope.style.hasWhiteSpaceCollapseDeclaration()
-        if (ignoreIndentation && !scope.preserveSpace && !hasCssCollapse && isSvgTextIndentation(content)) return
+        if (ignoreIndentation && !scope.preserveSpace && !hasCssCollapse && isSvgTextIndentation(rawContent)) return
+        val afterBoundary = text.isEmpty() || !text.last().isLetterOrDigit() || pendingSpace != null || pendingLineAdvance != null
+        val content = svgTextTransform(rawContent, scope.style, afterBoundary)
         val discard = scope.style["white-space-collapse"] == "discard"
         val preserveBreaks = scope.onPath == null && scope.style.preservesTextBreaks()
         var index = 0
@@ -617,8 +635,13 @@ private class SvgTextLayout(
                     if (!pendingSegmentBreak) pendingSpace = scope
                     pendingSegmentBreak = true
                 }
-                ' '.code, '\t'.code -> if (discard) Unit else if (scope.preserveSpace) {
+                ' '.code -> if (discard) Unit else if (scope.preserveSpace) {
                     appendSpace(scope)
+                } else if (pendingLineAdvance == null && text.isNotEmpty() && pendingSpace == null && text.last() != ' ') {
+                    pendingSpace = scope
+                }
+                '\t'.code -> if (discard) Unit else if (scope.preserveSpace) {
+                    repeat(svgTabSpaceCount(scope.style)) { appendSpace(scope) }
                 } else if (pendingLineAdvance == null && text.isNotEmpty() && pendingSpace == null && text.last() != ' ') {
                     pendingSpace = scope
                 }
@@ -786,7 +809,7 @@ private class SvgTextLayout(
             val scope = firstCharacter.scope
             val level = levelAt(start)
             val runRtl = level and 1 != 0
-            val wordSpacing = scope.paint.wordSpacing
+            val wordSpacing = scope.font.wordSpacing
             val spacing = scope.onPath != null || scope.letterSpacing != 0f || scope.kerning != 0f || wordSpacing != 0f ||
                 scope.adjustment?.needsGlyphSpacing == true
             val splitVertical = sideways && (scope.upright || scope.mixed)
@@ -876,9 +899,7 @@ private class SvgTextLayout(
                     piece.gapAfter = (if (documentRun == null) scope.letterSpacing else scope.font.letterSpacing) + scope.kerning
                     piece.spacing = piece.gapAfter
                 }
-                if (wordSpacing != 0f && piece.width > 0f && (documentRun != null || piece.upright || text[character.offset] != ' ') &&
-                    isSvgWordSeparator(text, character.offset)
-                ) {
+                if (wordSpacing != 0f && piece.width > 0f && isSvgWordSeparator(text, character.offset)) {
                     piece.spacing += wordSpacing
                 }
                 var adjustment = scope.adjustment
@@ -1032,7 +1053,7 @@ private class SvgTextLayout(
                 inlineClip = SvgTextInlineClip(x, clipWidth, textAnchor, rtl, sidewaysAngle)
             }
             val loopStart = onPath?.let { svgTextLoopStart(it.offset, it.curve.length, textAnchor, rtl) } ?: 0.0
-            val anchor = svgTextAnchorOffset(textAnchor, width, rtl, chunk.indent)
+            val anchor = svgInlineLineOffset(if (onPath == null) wrapWidth else null, width, textAnchor, flow.style, rtl, chunk.indent)
             val advanceEnd = x + if (rtl) -(width + chunk.indent) else width + chunk.indent
             if (area != null) {
                 if (width > area.width) continue
@@ -1085,7 +1106,7 @@ private class SvgTextLayout(
                 val character = piece.character
                 val scope = character.scope
                 if (piece.rtl) x += piece.spacing
-                if (piece.hasRelativePosition) {
+                if (piece.relative) {
                     x += piece.dx
                     y += character.dy
                 }
@@ -1149,8 +1170,9 @@ private class SvgTextLayout(
                             }
                         }
                     } else {
-                        val needsNativeShaping = piece.hasNonAscii(content)
-                        val contextual = needsNativeShaping && piece.rtl && piece.hasShapingContext
+                        val hasNonAscii = piece.hasNonAscii(content)
+                        val needsNativeShaping = hasNonAscii || piece.rtl
+                        val contextual = piece.hasShapingContext && (piece.rtl || hasNonAscii)
                         val uprightCenter = center.takeIf { uprightGlyph && !forClip && onPath?.stretch != true }
                         val placed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && onPath?.stretch != true &&
                             (needsNativeShaping || uprightCenter != null)
@@ -1211,7 +1233,7 @@ private class TextScope(
     val font: TextFont,
     val documentFonts: SvgFontChoices?,
     val positions: SvgTextPositions?,
-    val adjustment: TextLengthAdjustment?,
+    val adjustment: SvgTextLengthAdjustment?,
     val onPath: TextOnPath?,
     val preserveSpace: Boolean,
     val dominant: String,
@@ -1255,25 +1277,26 @@ private class TextPiece(
     val character: TextCharacter,
     val end: Int,
     val level: Byte,
-    var width: Float,
-    val hasRelativePosition: Boolean,
+    override var width: Float,
+    override val relative: Boolean,
     val fragment: TextFragment,
     val contextStart: Int,
     val contextEnd: Int,
     val documentRun: SvgFontRun?,
     val paint: Paint,
-) {
+) : SvgTextAdjustablePiece {
     val glyphWidth = width
     var upright = false
-    var scale = 1f
-    var dx = if (hasRelativePosition) character.dx else 0f
-    var chunkDx = if (hasRelativePosition) 0f else character.dx
-    val continuesInlinePosition: Boolean get() = character.x.isNaN() && character.y.isFinite() && character.lineAdvance == null
-    var spacing = 0f
+    override var scale = 1f
+    override var dx = if (relative) character.dx else 0f
+    override var chunkDx = if (relative) 0f else character.dx
+    override val continuesInlinePosition: Boolean get() = character.x.isNaN() && character.y.isFinite() && character.lineAdvance == null
+    override val textPathIdentity: Any? get() = character.scope.onPath
+    override var spacing = 0f
     var gapAfter = 0f
-    var chunkShift = 0f
+    override var chunkShift = 0f
     var bidiBoundaryBefore = Int.MAX_VALUE
-    var adjustedBy: TextLengthAdjustment? = null
+    override var adjustedBy: SvgTextLengthAdjustment? = null
     val rtl: Boolean get() = level.toInt() and 1 != 0
     val advance: Float get() = width + spacing + dx
     val hasShapingContext: Boolean get() = character.offset != contextStart || end != contextEnd
@@ -1351,14 +1374,18 @@ private fun textDecorations(style: SvgStyle, paint: Paint, baseline: Float, pare
     val value = style["text-decoration"]
     if (value == null || value == "none") return parent
     val lines = value.split(' ')
+    val fontSize = svgLength(style["font-size"], 16f, 16f)
+    val thickness = svgTextDecorationThickness(style, fontSize, paint.underlineThickness)
+    val strikeThickness = svgTextDecorationThickness(style, fontSize, paint.strikeThruThickness)
+    val underlineTop = svgTextUnderlinePosition(style, fontSize, paint.underlinePosition)
     val underline = if ("underline" in lines) {
-        TextDecoration(style, SvgTextDecorationLine.Underline, paint.underlinePosition, paint.underlineThickness, baseline)
+        TextDecoration(style, SvgTextDecorationLine.Underline, underlineTop, thickness, baseline)
     } else parent?.underline
     val overline = if ("overline" in lines) {
-        TextDecoration(style, SvgTextDecorationLine.Overline, paint.ascent(), paint.underlineThickness, baseline)
+        TextDecoration(style, SvgTextDecorationLine.Overline, paint.ascent(), thickness, baseline)
     } else parent?.overline
     val strike = if ("line-through" in lines) {
-        TextDecoration(style, SvgTextDecorationLine.StrikeThrough, paint.strikeThruPosition, paint.strikeThruThickness, baseline)
+        TextDecoration(style, SvgTextDecorationLine.StrikeThrough, paint.strikeThruPosition, strikeThickness, baseline)
     } else parent?.strike
     return TextDecorations(underline, overline, strike)
 }
@@ -1416,67 +1443,6 @@ private class TextChunk(
     fun visualPieces(pieces: List<TextPiece>, rtl: Boolean): List<TextPiece> = svgBidiLineVisualOrder(
         pieces.subList(first, after), alignmentEnd - first, rtl, { it.character.offset }, { it.level.toInt() }, TextPiece::bidiBoundaryBefore,
     )
-}
-
-private class TextLengthAdjustment(val length: Float, val stretch: Boolean, val parent: TextLengthAdjustment?) {
-    var enabled = true
-    val needsGlyphSpacing: Boolean get() = enabled && !stretch || parent?.needsGlyphSpacing == true
-    var first = Int.MAX_VALUE
-    var after = 0
-
-    fun apply(pieces: List<TextPiece>) {
-        if (first >= after) return
-        var natural = pieces[first].width
-        var fixed = if (stretch && pieces[first].adjustedBy != null) natural else 0f
-        var adjustable = natural - fixed
-        var gaps = 0
-        for (index in first + 1 until after) {
-            val previous = pieces[index - 1]
-            val piece = pieces[index]
-            val contribution = piece.width + piece.dx + piece.chunkShift + if (piece.continuesInlinePosition) piece.chunkDx else 0f
-            if (stretch) {
-                val owner = piece.adjustedBy
-                if (owner == null) adjustable += contribution else fixed += contribution
-                if (owner != null && previous.adjustedBy === owner) fixed += previous.spacing
-                else adjustable += previous.spacing
-            } else {
-                natural += previous.spacing + contribution
-                if (canAddGap(previous, piece)) gaps++
-            }
-        }
-        if (stretch && adjustable > 0f) {
-            val factor = (length - fixed).coerceAtLeast(0f) / adjustable
-            require(factor.isFinite() && factor >= 0f) { "Invalid SVG text stretch" }
-            for (index in first until after) {
-                val piece = pieces[index]
-                if (piece.adjustedBy == null) {
-                    piece.scale *= factor
-                    piece.width *= factor
-                    if (index > first) piece.chunkShift *= factor
-                    if (index > first) piece.dx *= factor
-                    if (index > first && piece.continuesInlinePosition) piece.chunkDx *= factor
-                }
-                if (index + 1 < after && (piece.adjustedBy == null || piece.adjustedBy !== pieces[index + 1].adjustedBy)) {
-                    piece.spacing *= factor
-                }
-            }
-        } else if (!stretch && gaps > 0) {
-            val spacing = (length - natural) / gaps
-            for (index in first + 1 until after) {
-                val previous = pieces[index - 1]
-                val next = pieces[index]
-                if (canAddGap(previous, next)) {
-                    if (next.hasRelativePosition) previous.spacing += spacing else next.chunkShift += spacing
-                }
-            }
-        }
-        for (index in first until after) pieces[index].adjustedBy = this
-    }
-
-    private fun canAddGap(previous: TextPiece, next: TextPiece): Boolean =
-        (next.hasRelativePosition || next.character.x.isNaN() && next.character.y.isFinite() &&
-            next.character.lineAdvance == null && previous.character.scope.onPath === next.character.scope.onPath) &&
-        (previous.adjustedBy == null || previous.adjustedBy !== next.adjustedBy)
 }
 
 private class TextOnPath(val curve: TextCurve, val offset: Float, val reversed: Boolean, val stretch: Boolean, val autoSpacing: Boolean)
@@ -1637,6 +1603,7 @@ private data class TextFont(
     val size: Float,
     val language: String?,
     val weight: Int,
+    val stretchPercent: Float,
     val italic: Boolean,
     val obliqueSkew: Float?,
     val geometricPrecision: Boolean,
@@ -1661,6 +1628,7 @@ private data class TextFont(
             "lighter" -> 300
             else -> value?.toIntOrNull()?.coerceIn(1, 1000) ?: 400
         },
+        stretchPercent = svgFontStretchPercent(style["font-stretch"]),
         italic = style["font-style"] == "italic" || style["font-style"] == "oblique",
         obliqueSkew = style.explicitObliqueSkew(),
         geometricPrecision = style["text-rendering"].equals("geometricPrecision", ignoreCase = true),
@@ -1676,15 +1644,30 @@ private data class TextFont(
         resources: SvgFontResources?, manualTracking: Boolean = false, face: SvgResolvedFont? = null,
     ): Paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
         typeface = face ?: textTypeface(family, weight, italic, resources)
-        if (variations.isNotEmpty()) {
-            fontVariationSettings = variations.entries.joinToString(", ") { (tag, value) -> "'$tag' $value" }
+        val mergedVariations = buildMap {
+            if (weight != 400) put("wght", weight.toFloat())
+            if (italic && obliqueSkew == null) put("ital", 1f)
+            if (stretchPercent != 100f) put("wdth", stretchPercent)
+            putAll(variations)
         }
+        val variationsApplied = mergedVariations.isNotEmpty() && setFontVariationSettings(
+            mergedVariations.entries.joinToString(", ") { (tag, value) -> "'$tag' $value" },
+        )
         val enabledFeatures = features.resolve(manualTracking || this@TextFont.letterSpacing != 0f)
         if (enabledFeatures.isNotEmpty()) {
             fontFeatureSettings = enabledFeatures.entries.joinToString(", ") { (tag, value) -> "'$tag' $value" }
         }
         textSize = size
-        obliqueSkew?.let { textSkewX = it }
+        if (stretchPercent != 100f && !variationsApplied && "wdth" !in variations) {
+            textScaleX = (stretchPercent / 100f).coerceIn(0.25f, 4f)
+        }
+        if (weight >= 600 && !typeface.isBold && !variationsApplied && "wght" !in variations) {
+            isFakeBoldText = true
+        }
+        if ("slnt" !in variations && "ital" !in variations) {
+            if (obliqueSkew != null) textSkewX = obliqueSkew
+            else if (italic && !typeface.isItalic && !variationsApplied) textSkewX = -0.25f
+        }
         language?.let { textLocale = Locale.forLanguageTag(it) }
         if (geometricPrecision) isLinearText = true
         if (sizeAdjust?.ratio != null && size != 0f) {
@@ -1702,12 +1685,6 @@ private data class TextFont(
             textSize = sizeAdjust.usedSize(size, metric / textSize, MAX_TEXT_FONT_SIZE)
         }
         require(this@TextFont.letterSpacing.isFinite()) { "Invalid SVG letter spacing" }
-        if (!manualTracking && textSize > 0f) {
-            val spacing = this@TextFont.letterSpacing / textSize
-            require(spacing.isFinite()) { "Invalid SVG letter spacing" }
-            this.letterSpacing = spacing
-        }
-        wordSpacing = this@TextFont.wordSpacing
     }
 }
 
@@ -1715,7 +1692,7 @@ private fun baselineOffset(baseline: String, paint: Paint): Float = when (baseli
     "middle" -> {
         val bounds = Rect()
         paint.getTextBounds("x", 0, 1, bounds)
-        bounds.height() * 0.5f
+        -bounds.top * 0.5f
     }
     "central" -> -(paint.ascent() + paint.descent()) * 0.5f
     "hanging" -> -paint.ascent() * 0.8f

@@ -74,6 +74,7 @@ internal actual class Path(native: SkPath?) {
     }
 
     actual fun close() { edit().closePath() }
+    actual fun reset() { edit().reset() }
 
     actual fun measuredLength(): Double {
         val measure = org.jetbrains.skia.PathMeasure(native)

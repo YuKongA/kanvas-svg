@@ -822,6 +822,83 @@ internal fun svgFontStretchPercent(value: String?): Float = when (value?.lowerca
     else -> value?.removeSuffix("%")?.takeIf { value.endsWith('%') }?.toFloatOrNull()?.takeIf { it > 0f } ?: 100f
 }
 
+internal interface SvgTextAdjustablePiece {
+    var width: Float
+    var scale: Float
+    var dx: Float
+    var chunkDx: Float
+    var spacing: Float
+    var chunkShift: Float
+    var adjustedBy: SvgTextLengthAdjustment?
+    val relative: Boolean
+    val continuesInlinePosition: Boolean
+    val textPathIdentity: Any?
+}
+
+internal class SvgTextLengthAdjustment(
+    private val length: Float,
+    private val stretch: Boolean,
+    val parent: SvgTextLengthAdjustment?,
+) {
+    var enabled = true
+    val needsGlyphSpacing: Boolean get() = enabled && !stretch || parent?.needsGlyphSpacing == true
+    var first = Int.MAX_VALUE
+    var after = 0
+
+    private fun canAddGap(previous: SvgTextAdjustablePiece, next: SvgTextAdjustablePiece): Boolean =
+        (next.relative || next.continuesInlinePosition && previous.textPathIdentity === next.textPathIdentity) &&
+            (previous.adjustedBy == null || previous.adjustedBy !== next.adjustedBy)
+
+    fun apply(pieces: List<SvgTextAdjustablePiece>) {
+        if (first >= after) return
+        var natural = pieces[first].width
+        var fixed = if (stretch && pieces[first].adjustedBy != null) natural else 0f
+        var adjustable = natural - fixed
+        var gaps = 0
+        for (index in first + 1 until after) {
+            val previous = pieces[index - 1]
+            val piece = pieces[index]
+            val contribution = piece.width + piece.dx + piece.chunkShift + if (piece.continuesInlinePosition) piece.chunkDx else 0f
+            if (stretch) {
+                val owner = piece.adjustedBy
+                if (owner == null) adjustable += contribution else fixed += contribution
+                if (owner != null && previous.adjustedBy === owner) fixed += previous.spacing
+                else adjustable += previous.spacing
+            } else {
+                natural += previous.spacing + contribution
+                if (canAddGap(previous, piece)) gaps++
+            }
+        }
+        if (stretch && adjustable > 0f) {
+            val factor = (length - fixed).coerceAtLeast(0f) / adjustable
+            require(factor.isFinite() && factor >= 0f) { "Invalid SVG text stretch" }
+            for (index in first until after) {
+                val piece = pieces[index]
+                if (piece.adjustedBy == null) {
+                    piece.scale *= factor
+                    piece.width *= factor
+                    if (index > first) piece.chunkShift *= factor
+                    if (index > first) piece.dx *= factor
+                    if (index > first && piece.continuesInlinePosition) piece.chunkDx *= factor
+                }
+                if (index + 1 < after && (piece.adjustedBy == null || piece.adjustedBy !== pieces[index + 1].adjustedBy)) {
+                    piece.spacing *= factor
+                }
+            }
+        } else if (!stretch && gaps > 0) {
+            val spacing = (length - natural) / gaps
+            for (index in first + 1 until after) {
+                val previous = pieces[index - 1]
+                val next = pieces[index]
+                if (canAddGap(previous, next)) {
+                    if (next.relative) previous.spacing += spacing else next.chunkShift += spacing
+                }
+            }
+        }
+        for (index in first until after) pieces[index].adjustedBy = this
+    }
+}
+
 internal inline fun svgTextAdvance(first: Int, after: Int, advance: (Int) -> Float): Float {
     var width = 0f
     for (index in first until after) width += advance(index)

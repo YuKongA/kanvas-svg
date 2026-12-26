@@ -206,6 +206,7 @@ internal actual class Path(internal val native: AndroidPath) {
 
     actual fun addPath(path: Path, matrix: Matrix) = native.addPath(path.native, matrix.native)
     actual fun close() = native.close()
+    actual fun reset() = native.reset()
 
     @Suppress("DEPRECATION") // This overload is available on all supported releases.
     actual fun computeBounds(bounds: RectF, exact: Boolean) = native.computeBounds(bounds.native, exact)

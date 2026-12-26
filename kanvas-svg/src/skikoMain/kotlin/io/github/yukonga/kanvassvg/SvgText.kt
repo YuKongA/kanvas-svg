@@ -42,7 +42,7 @@ private class SkikoTextLayout(
             character.dx != 0f || character.dy != 0f || character.rotate != characters[index - 1].rotate
         }
     }
-    private val adjustments = ArrayList<TextAdjustment>()
+    private val adjustments = ArrayList<SvgTextLengthAdjustment>()
     private val fragments = ArrayList<TextFragment>()
     private lateinit var rootScope: TextScope
     private var hasBidiScopes = false
@@ -203,7 +203,7 @@ private class SkikoTextLayout(
         } else null
         val initialBreaks = forcedBreaks
         val adjustment = if (textLength.isNaN()) null else {
-            TextAdjustment(textLength, node["lengthAdjust"] == "spacingAndGlyphs", parent?.adjustment)
+            SvgTextLengthAdjustment(textLength, node["lengthAdjust"] == "spacingAndGlyphs", parent?.adjustment)
         }
         val onPath = if (node.name == "textPath") {
             if (parent?.onPath != null) return
@@ -262,7 +262,7 @@ private class SkikoTextLayout(
     }
 
     private fun textScope(
-        style: SvgStyle, font: SkikoTextFont, positions: SvgTextPositions?, adjustment: TextAdjustment?,
+        style: SvgStyle, font: SkikoTextFont, positions: SvgTextPositions?, adjustment: SvgTextLengthAdjustment?,
         onPath: TextOnPath?, parent: TextScope?,
     ): TextScope {
         val nativeFont = fonts.getOrPut(font) { font.makeFont(styles.fonts) }
@@ -931,7 +931,7 @@ private class TextScope(
     val metrics: FontMetrics,
     val documentFonts: SvgFontChoices?,
     val positions: SvgTextPositions?,
-    val adjustment: TextAdjustment?,
+    val adjustment: SvgTextLengthAdjustment?,
     val onPath: TextOnPath?,
     val preserveSpace: Boolean,
     val dominant: String,
@@ -960,67 +960,6 @@ private class TextCharacter(
 
     fun startsChunkAfter(first: TextCharacter): Boolean = !alternateContinuation &&
         (lineAdvance != null || !x.isNaN() || !y.isNaN() || scope.onPath !== first.scope.onPath)
-}
-
-private class TextAdjustment(private val length: Float, private val stretch: Boolean, val parent: TextAdjustment?) {
-    var enabled = true
-    val needsGlyphSpacing: Boolean get() = enabled && !stretch || parent?.needsGlyphSpacing == true
-    var first = Int.MAX_VALUE
-    var after = 0
-
-    private fun canAddGap(previous: TextPiece, next: TextPiece): Boolean =
-        (next.relative || next.character.x.isNaN() && next.character.y.isFinite() &&
-            next.character.lineAdvance == null && previous.character.scope.onPath === next.character.scope.onPath) &&
-        (previous.adjustedBy == null || previous.adjustedBy !== next.adjustedBy)
-
-    fun apply(pieces: List<TextPiece>) {
-        if (first >= after) return
-        var natural = pieces[first].width
-        var fixed = if (stretch && pieces[first].adjustedBy != null) natural else 0f
-        var adjustable = natural - fixed
-        var gaps = 0
-        for (index in first + 1 until after) {
-            val previous = pieces[index - 1]
-            val piece = pieces[index]
-            val contribution = piece.width + piece.dx + piece.chunkShift + if (piece.continuesInlinePosition) piece.chunkDx else 0f
-            if (stretch) {
-                val owner = piece.adjustedBy
-                if (owner == null) adjustable += contribution else fixed += contribution
-                if (owner != null && previous.adjustedBy === owner) fixed += previous.spacing
-                else adjustable += previous.spacing
-            } else {
-                natural += previous.spacing + contribution
-                if (canAddGap(previous, piece)) gaps++
-            }
-        }
-        if (stretch && adjustable > 0f) {
-            val factor = (length - fixed).coerceAtLeast(0f) / adjustable
-            require(factor.isFinite() && factor >= 0f) { "Invalid SVG text stretch" }
-            for (index in first until after) {
-                val piece = pieces[index]
-                if (piece.adjustedBy == null) {
-                    piece.scale *= factor
-                    piece.width *= factor
-                    if (index > first) piece.chunkShift *= factor
-                    if (index > first) piece.dx *= factor
-                    if (index > first && piece.continuesInlinePosition) piece.chunkDx *= factor
-                }
-                if (index + 1 < after && (piece.adjustedBy == null || piece.adjustedBy !== pieces[index + 1].adjustedBy)) {
-                    piece.spacing *= factor
-                }
-            }
-        } else if (!stretch && gaps > 0) {
-            val spacing = (length - natural) / gaps
-            for (index in first + 1 until after) {
-                val previous = pieces[index - 1]
-                val next = pieces[index]
-                if (canAddGap(previous, next)) {
-                    if (next.relative) previous.spacing += spacing else next.chunkShift += spacing
-                }
-            }
-        }
-        for (index in first until after) pieces[index].adjustedBy = this
-    }
 }
 
 private class TextOnPath(val curve: TextCurve, val offset: Float, val reversed: Boolean, val stretch: Boolean, val autoSpacing: Boolean)
@@ -1145,21 +1084,22 @@ private class TextPiece(
     val glyphStart: Int,
     val glyphEnd: Int,
     val left: Float,
-    var width: Float,
+    override var width: Float,
     val level: Int,
-    val relative: Boolean,
-    var spacing: Float,
+    override val relative: Boolean,
+    override var spacing: Float,
     var gapAfter: Float,
     val documentRun: SvgFontRun?,
-) {
+) : SvgTextAdjustablePiece {
     val glyphWidth = width
     var upright = false
-    var scale = 1f
-    var dx = if (relative) character.dx else 0f
-    var chunkDx = if (relative) 0f else character.dx
-    val continuesInlinePosition: Boolean get() = character.x.isNaN() && character.y.isFinite() && character.lineAdvance == null
-    var adjustedBy: TextAdjustment? = null
-    var chunkShift = 0f
+    override var scale = 1f
+    override var dx = if (relative) character.dx else 0f
+    override var chunkDx = if (relative) 0f else character.dx
+    override val continuesInlinePosition: Boolean get() = character.x.isNaN() && character.y.isFinite() && character.lineAdvance == null
+    override val textPathIdentity: Any? get() = character.scope.onPath
+    override var adjustedBy: SvgTextLengthAdjustment? = null
+    override var chunkShift = 0f
     var bidiBoundaryBefore = Int.MAX_VALUE
     val rtl: Boolean get() = level and 1 != 0
     val advance: Float get() = width + spacing + dx

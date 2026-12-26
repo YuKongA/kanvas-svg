@@ -313,20 +313,18 @@ private class DecorationPath(private val decoration: TextDecoration, private val
     private var outline: Path? = null
     private val segment = RectF()
     private var segmentOffset = 0.0
+    private var rotatedPath: Path? = null
 
     fun add(left: Float, right: Float, x: Float, y: Float, scale: Float, baseline: Float, transform: Matrix33, rotated: Boolean) {
         val thickness = decoration.thickness
         if (thickness <= 0f) return
         val start = x + left
         if (rotated) {
-            val shape = Path()
-            try {
-                val top = decoration.top + decoration.baseline - baseline
-                decoration.append(shape, left / scale, top, right / scale, decoration.patternOffset(start, y), scale)
-                if (!shape.isEmpty) path().addPath(shape, Matrix(transform))
-            } finally {
-                shape.native.close()
-            }
+            val shape = rotatedPath ?: Path().also { rotatedPath = it }
+            shape.reset()
+            val top = decoration.top + decoration.baseline - baseline
+            decoration.append(shape, left / scale, top, right / scale, decoration.patternOffset(start, y), scale)
+            if (!shape.isEmpty) path().addPath(shape, Matrix(transform))
         } else {
             val top = y + decoration.baseline + decoration.top
             val end = x + right
@@ -354,6 +352,8 @@ private class DecorationPath(private val decoration: TextDecoration, private val
 
     fun close() {
         outline?.native?.close()
+        rotatedPath?.native?.close()
+        rotatedPath = null
     }
 
     private fun path(): Path = outline ?: Path().also { outline = it }

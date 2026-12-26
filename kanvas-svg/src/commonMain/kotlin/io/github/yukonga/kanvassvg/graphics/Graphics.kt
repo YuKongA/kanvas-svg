@@ -81,6 +81,7 @@ internal expect class Path() {
     fun addOval(left: Float, top: Float, right: Float, bottom: Float, direction: Direction)
     fun addPath(path: Path, matrix: Matrix)
     fun close()
+    fun reset()
     fun computeBounds(bounds: RectF, exact: Boolean)
     fun measuredLength(): Double
     fun computeStrokeBounds(paint: Paint, bounds: RectF)

@@ -26,17 +26,22 @@ internal actual fun svgLoadFont(bytes: ByteArray, weight: Int, italic: Boolean):
 internal actual fun SvgResolvedFont.releaseSvgFont() = Unit
 
 internal fun textTypeface(family: String?, weight: Int, italic: Boolean, resources: SvgFontResources?): Typeface {
+    var genericAliasFallback: Typeface? = null
     for (candidate in family?.let(::svgFontFamilies).orEmpty()) {
         textTypeface(candidate, weight, italic, resources)?.let { return it }
+        if (!candidate.quoted && genericAliasFallback == null) {
+            val lower = candidate.name.lowercase(Locale.ROOT)
+            if (lower == "arial" || lower == "helvetica") genericAliasFallback = Typeface.create(Typeface.SANS_SERIF, weight, italic)
+        }
     }
-    return Typeface.create(Typeface.DEFAULT, weight, italic)
+    return genericAliasFallback ?: Typeface.create(Typeface.DEFAULT, weight, italic)
 }
 
 internal fun textTypeface(candidate: SvgFontFamily, weight: Int, italic: Boolean, resources: SvgFontResources?): Typeface? {
     resources?.resolve(candidate, weight, italic)?.let { return it }
     val name = candidate.name.lowercase(Locale.ROOT)
     val system = if (candidate.quoted) namedTypeface(name) else when (name) {
-        "sans-serif", "system-ui", "arial", "helvetica" -> Typeface.SANS_SERIF
+        "sans-serif", "system-ui" -> Typeface.SANS_SERIF
         "serif" -> Typeface.SERIF
         "monospace" -> Typeface.MONOSPACE
         else -> namedTypeface(name)
