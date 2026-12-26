@@ -851,7 +851,12 @@ class SvgForeignObjectRasterTest {
         }
         assertNotNull(parse("<span>content</span>"))
         assertNull(parse("<span>content</span>", SvgInput.Readme))
-        assertNull(parse("<span onclick='event'>content</span>"))
+        val ignoredEvent = assertNotNull(parse("<span onclick='event'>content</span>"))
+        val span = ignoredEvent.root.children.first { it.name == "foreignObject" }
+            .children.first { it.name == "div" }
+            .children.first { it.name == "span" }
+        assertNull(span["onclick"])
+        assertNull(parse("<span onclick='event'>content</span>", SvgInput.Readme))
         assertNull(parse("<span/>".repeat(2_046)))
     }
 
