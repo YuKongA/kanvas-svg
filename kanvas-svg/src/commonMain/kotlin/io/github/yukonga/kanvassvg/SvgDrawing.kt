@@ -555,7 +555,11 @@ private class SvgRenderer(
                 val clip = paintServer(clipValue, style, "clip-path")?.takeIf { it.name == "clipPath" }
                 val maskDefinition = svgMaskLayers(style)
                 val maskBorder = svgMaskBorder(style)
+                val filterDeclaration = style["filter"]
                 val filterNode = filterList(style, drawing.viewport)
+                val hasNoOpFilterIsolation = filterNode == null &&
+                    filterDeclaration != null && !filterDeclaration.equals("none", ignoreCase = true) &&
+                    cssFilters(filterDeclaration)?.isEmpty() == true
                 val bounds = if (clip?.get("clipPathUnits") == "objectBoundingBox" || maskDefinition != null || maskBorder != null || filterNode != null) {
                     localBounds(node, style, drawing.viewport, shape, text, elementViewport)
                 } else null
@@ -580,7 +584,8 @@ private class SvgRenderer(
                 }
                 val trackChildren = shape == null && text == null && (node.children.isNotEmpty() || node.name == "use")
                 val hasEffects = mask != null || filter != null
-                val grouped = alpha < 1f || blend != null || isolate || maskBorder != null && mask == null
+                val isolateEffective = isolate || hasNoOpFilterIsolation
+                val grouped = alpha < 1f || blend != null || isolateEffective || maskBorder != null && mask == null
                 val linear = style["color-interpolation"].equals("linearRGB", ignoreCase = true) &&
                     (node.name == "image" || grouped || hasEffects || clipGeometry is SvgClip.Coverage)
                 if (drawing.target != null && (linear || trackColorLayers && (grouped || clipGeometry is SvgClip.Coverage))) {
@@ -613,9 +618,9 @@ private class SvgRenderer(
                     val canvas = clippedDrawing.canvas
                     // A shape with a single paint and no effects can apply opacity directly to that paint.
                     val singlePaint = alpha < 1f && shape != null && !markers && mask == null && filter == null &&
-                        blend == null && !isolate && (style["fill"] == "none" || style["stroke"] == "none")
+                        blend == null && !isolateEffective && (style["fill"] == "none" || style["stroke"] == "none")
                     if (clippedDrawing.background != null && shape == null && text == null && mask == null && filter == null &&
-                        (alpha < 1f || blend != null || isolate)
+                        (alpha < 1f || blend != null || isolateEffective)
                     ) {
                         drawTrackedLayer(clippedDrawing, alpha, blend, localBounds(node, style, drawing.viewport, shape, text, elementViewport, painted = true)) { target ->
                             drawContent(node, style, target, shape, text, elementViewport)
@@ -623,7 +628,7 @@ private class SvgRenderer(
                         return@withDrawingClip
                     }
                     val runEffects = (mask != null || filter != null) && bounds != null
-                    val layer = if (!runEffects && (blend != null || isolate || alpha < 1f && !singlePaint || maskBorder != null && mask == null)) {
+                    val layer = if (!runEffects && (blend != null || isolateEffective || alpha < 1f && !singlePaint || maskBorder != null && mask == null)) {
                         val region = localBounds(node, style, drawing.viewport, shape, text, elementViewport, painted = true)
                         saveOpacityLayer(canvas, alpha, region, blend)
                     } else null
@@ -1785,6 +1790,7 @@ private class SvgRenderer(
                     val objectUnits = reference["primitiveUnits"] == "objectBoundingBox"
                     val primitiveX = if (objectUnits) bounds.width() else 1f
                     val primitiveY = if (objectUnits) bounds.height() else 1f
+                    val primitiveZ = if (objectUnits) hypot(bounds.width(), bounds.height()) / 1.4142135f else 1f
                     result = svgFilter(
                         reference, source.bitmap, source.scaleX * primitiveX, source.scaleY * primitiveY,
                         styleOf = ::definition,
@@ -1794,7 +1800,11 @@ private class SvgRenderer(
                         primitiveOriginY = ((if (objectUnits) bounds.top else 0f) - region.top) * source.scaleY,
                         relativeWidth = if (objectUnits) 1f else drawing.viewport.width,
                         relativeHeight = if (objectUnits) 1f else drawing.viewport.height,
-                        imageFor = { node, pixels -> filterImage(node, pixels, source, drawing.viewport) },
+                        surfaceScaleX = source.scaleX,
+                        surfaceScaleY = source.scaleY,
+                        primitiveZScale = primitiveZ,
+                        viewport = drawing.viewport,
+                        imageFor = { node, pixels -> filterImage(node, pixels, source, drawing.viewport, bounds, objectUnits) },
                         backgroundFor = {
                             drawing.background?.let {
                                 val matrix = drawing.toRoot()
@@ -2305,22 +2315,42 @@ private class SvgRenderer(
         return RectF(left, top, left + size.width, top + size.height).takeUnless(RectF::isEmpty)
     }
 
-    private fun filterImage(node: SvgNode, rect: Rect, source: Surface, viewport: SvgViewport): Bitmap? {
+    private fun filterImage(
+        node: SvgNode,
+        rect: Rect,
+        source: Surface,
+        viewport: SvgViewport,
+        bounds: RectF,
+        objectUnits: Boolean,
+    ): Bitmap? {
         val href = node["href"] ?: return null
-        val target = if (href.startsWith('#')) uri(node) else null
-        val embedded = if (target == null) loadImage(href, stylesFor(node).sourceDocument, node.xmlBase) ?: return null else null
+        val nodeStyle = definition(node)
+        val target = if ('#' in href && !href.startsWith("data:", ignoreCase = true)) uri(node) else null
+        val embedded = if (target == null) {
+            loadImage(href, stylesFor(node).sourceDocument, node.xmlBase, rasterStyle = nodeStyle) ?: return null
+        } else null
         val bitmap = allocate(source.bitmap.width, source.bitmap.height)
         var drawn = false
         try {
             val canvas = Canvas(bitmap)
             canvas.clipRect(rect)
+            val matrix = Matrix()
+            source.canvas.getMatrix(matrix)
             if (target != null) {
-                val matrix = Matrix()
-                source.canvas.getMatrix(matrix)
                 canvas.concat(matrix)
-                draw(target, SvgDrawing(canvas, viewport, target = bitmap), null)
+                if (objectUnits) canvas.concat(boundsMatrix(bounds))
+                val targetViewport = if (objectUnits) viewport.userCoordinates(1f, 1f) else viewport
+                draw(target, SvgDrawing(canvas, targetViewport, target = bitmap), null)
             } else if (embedded != null) {
-                drawSvgImage(embedded, RectF(rect), node, canvas, definition(node))
+                val inverse = Matrix()
+                if (matrix.invert(inverse)) {
+                    val userRect = RectF(rect)
+                    inverse.mapRect(userRect)
+                    canvas.concat(matrix)
+                    drawSvgImage(embedded, userRect, node, canvas, nodeStyle)
+                } else {
+                    drawSvgImage(embedded, RectF(rect), node, canvas, nodeStyle)
+                }
             }
             drawn = true
             return bitmap

@@ -28,6 +28,10 @@ internal fun svgFilter(
     primitiveOriginY: Float = 0f,
     relativeWidth: Float = if (unitX > 0f) source.width / unitX else 0f,
     relativeHeight: Float = if (unitY > 0f) source.height / unitY else 0f,
+    surfaceScaleX: Float = unitX,
+    surfaceScaleY: Float = unitY,
+    primitiveZScale: Float = 1f,
+    viewport: SvgViewport? = null,
     imageFor: ((SvgNode, Rect) -> Bitmap?)? = null,
     paintFor: ((stroke: Boolean) -> Bitmap?)? = null,
     backgroundFor: (() -> Bitmap?)? = null,
@@ -35,6 +39,7 @@ internal fun svgFilter(
 ): Bitmap = FilterGraph(
     source, unitX.toDouble(), unitY.toDouble(), budget,
     primitiveOriginX.toDouble(), primitiveOriginY.toDouble(), relativeWidth, relativeHeight,
+    surfaceScaleX.toDouble(), surfaceScaleY.toDouble(), primitiveZScale.toDouble(), viewport,
     imageFor, paintFor, backgroundFor, colorFor,
 ).render(node, styleOf)
 
@@ -82,6 +87,10 @@ private class FilterGraph(
     private val originY: Double = 0.0,
     private val relativeWidth: Float = 0f,
     private val relativeHeight: Float = 0f,
+    private val surfaceScaleX: Double = unitX,
+    private val surfaceScaleY: Double = unitY,
+    private val zScale: Double = 1.0,
+    private val viewport: SvgViewport? = null,
     private val imageFor: ((SvgNode, Rect) -> Bitmap?)? = null,
     private val paintFor: ((stroke: Boolean) -> Bitmap?)? = null,
     private val backgroundFor: (() -> Bitmap?)? = null,
@@ -251,10 +260,10 @@ private class FilterGraph(
         val height = node["height"]
         if (x == null && y == null && width == null && height == null) return base
         val fontSize = svgLength(style["font-size"], 16f, 16f)
-        val left = if (x == null) base.left.toDouble() else originX + svgLength(x, relativeWidth, fontSize = fontSize) * unitX
-        val top = if (y == null) base.top.toDouble() else originY + svgLength(y, relativeHeight, fontSize = fontSize) * unitY
-        val w = if (width == null) base.width.toDouble() else svgLength(width, relativeWidth, fontSize = fontSize) * unitX
-        val h = if (height == null) base.height.toDouble() else svgLength(height, relativeHeight, fontSize = fontSize) * unitY
+        val left = if (x == null) base.left.toDouble() else originX + svgLength(x, relativeWidth, fontSize = fontSize, viewport = viewport) * unitX
+        val top = if (y == null) base.top.toDouble() else originY + svgLength(y, relativeHeight, fontSize = fontSize, viewport = viewport) * unitY
+        val w = if (width == null) base.width.toDouble() else svgLength(width, relativeWidth, fontSize = fontSize, viewport = viewport) * unitX
+        val h = if (height == null) base.height.toDouble() else svgLength(height, relativeHeight, fontSize = fontSize, viewport = viewport) * unitY
         if (w <= 0.0 || h <= 0.0) return FilterRect.EMPTY
         return FilterRect(
             floor(left).toInt().coerceIn(0, surface.right),
@@ -733,7 +742,8 @@ private class FilterGraph(
             null, "turbulence" -> false
             else -> throw IllegalArgumentException("Invalid SVG turbulence type")
         }
-        if (octaves == 0 || (frequencyX == 0.0 && frequencyY == 0.0) || unitX == 0.0 || unitY == 0.0) {
+        if (octaves == 0) return FilterPlane(region, solid = 0L, srgb = srgb)
+        if ((frequencyX == 0.0 && frequencyY == 0.0) || unitX == 0.0 || unitY == 0.0) {
             return FilterPlane(region, solid = if (fractal) premultiply(0.5, 0.5, 0.5, 0.5) else 0L, srgb = srgb)
         }
         val stitch = when (node["stitchTiles"]) {
@@ -773,11 +783,12 @@ private class FilterGraph(
     private fun lighting(node: SvgNode, input: FilterPlane, region: FilterRect, style: SvgStyle, srgb: Boolean): FilterPlane {
         val light = node.children.firstOrNull { it.name == "feDistantLight" || it.name == "fePointLight" || it.name == "feSpotLight" }
             ?: return FilterPlane(region)
-        if (unitX == 0.0 || unitY == 0.0) return FilterPlane(region)
+        if (unitX == 0.0 || unitY == 0.0 || surfaceScaleX == 0.0 || surfaceScaleY == 0.0) return FilterPlane(region)
         val specular = node.name == "feSpecularLighting"
         val intensity = number(node, if (specular) "specularConstant" else "diffuseConstant", 1.0)
         val exponent = if (specular) number(node, "specularExponent", 1.0) else 1.0
-        require(intensity >= 0 && exponent in 1.0..128.0) { "Invalid SVG lighting parameters" }
+        // Filter Effects 1 §9.15 removed SVG 1.1's upper bound of 128 on specularExponent.
+        require(intensity >= 0 && exponent >= 1.0 && exponent.isFinite()) { "Invalid SVG lighting parameters" }
         val height = number(node, "surfaceScale", 1.0)
         val color = convertColor(fromArgb(colorFor(style, "lighting-color") ?: -1), fromSrgb = true, toSrgb = srgb)
         val red = straight(color, RED)
@@ -788,9 +799,12 @@ private class FilterGraph(
             if (ux > 0 && uy > 0) ux * unitX to uy * unitY else 1.0 to 1.0
         }
         val real = materialize(input)
-        val sourceX = number(light, "x")
-        val sourceY = number(light, "y")
-        val sourceZ = number(light, "z")
+        // Convert light coordinates to uniform user space so normals and light vectors share one metric.
+        val coordScaleX = unitX / surfaceScaleX
+        val coordScaleY = unitY / surfaceScaleY
+        val sourceX = number(light, "x") * coordScaleX
+        val sourceY = number(light, "y") * coordScaleY
+        val sourceZ = number(light, "z") * zScale
         val azimuth = radians(number(light, "azimuth"))
         val elevation = radians(number(light, "elevation"))
         val distant = light.name == "feDistantLight"
@@ -798,9 +812,9 @@ private class FilterGraph(
         val distantY = sin(azimuth) * cos(elevation)
         val distantZ = sin(elevation)
         val spot = light.name == "feSpotLight"
-        val axisX = number(light, "pointsAtX") - sourceX
-        val axisY = number(light, "pointsAtY") - sourceY
-        val axisZ = number(light, "pointsAtZ") - sourceZ
+        val axisX = number(light, "pointsAtX") * coordScaleX - sourceX
+        val axisY = number(light, "pointsAtY") * coordScaleY - sourceY
+        val axisZ = number(light, "pointsAtZ") * zScale - sourceZ
         val axisLength = norm(axisX, axisY, axisZ)
         val cutoff = if (light["limitingConeAngle"] == null) 0.0 else max(0.0, cos(radians(number(light, "limitingConeAngle"))))
         val focus = number(light, "specularExponent", 1.0)
@@ -824,10 +838,10 @@ private class FilterGraph(
             val yCount = (if (top) 1 else 0) + (if (bottom) 1 else 0)
             val gradientX = 2 * (r - l) + (if (top) tr - tl else 0.0) + (if (bottom) br - bl else 0.0)
             val gradientY = 2 * (b - t) + (if (left) bl - tl else 0.0) + (if (right) br - tr else 0.0)
-            val nx = if (xCount == 0) 0.0 else -2 * height * gradientX / ((dx / unitX) * xCount * (2 + yCount))
-            val ny = if (yCount == 0) 0.0 else -2 * height * gradientY / ((dy / unitY) * yCount * (2 + xCount))
-            val lx = if (distant) distantX else sourceX - (x + 0.5 - originX) / unitX
-            val ly = if (distant) distantY else sourceY - (y + 0.5 - originY) / unitY
+            val nx = if (xCount == 0) 0.0 else -2 * height * gradientX / ((dx / surfaceScaleX) * xCount * (2 + yCount))
+            val ny = if (yCount == 0) 0.0 else -2 * height * gradientY / ((dy / surfaceScaleY) * yCount * (2 + xCount))
+            val lx = if (distant) distantX else sourceX - (x + 0.5 - originX) / surfaceScaleX
+            val ly = if (distant) distantY else sourceY - (y + 0.5 - originY) / surfaceScaleY
             val lz = if (distant) distantZ else sourceZ - height * center
             val lightLength = if (distant) 1.0 else norm(lx, ly, lz)
             if (lightLength == 0.0) return@raster if (specular) 0L else packed(CHANNEL_MAX, 0, 0, 0)
@@ -902,13 +916,15 @@ private class FilterNoise(seed: Long) {
             return state.toInt()
         }
         for (channel in gx.indices) for (index in 0 until NOISE_SIDE) {
-            val x = (next() % (2 * NOISE_SIDE) - NOISE_SIDE).toDouble()
-            val y = (next() % (2 * NOISE_SIDE) - NOISE_SIDE).toDouble()
+            var x: Double
+            var y: Double
+            do {
+                x = (next() % (2 * NOISE_SIDE) - NOISE_SIDE).toDouble()
+                y = (next() % (2 * NOISE_SIDE) - NOISE_SIDE).toDouble()
+            } while (x == 0.0 && y == 0.0)
             val length = sqrt(x * x + y * y)
-            if (length > 0.0) {
-                gx[channel][index] = x / length
-                gy[channel][index] = y / length
-            }
+            gx[channel][index] = x / length
+            gy[channel][index] = y / length
         }
         for (i in NOISE_MASK downTo 1) {
             val j = next() and NOISE_MASK
@@ -960,8 +976,10 @@ private class FilterNoise(seed: Long) {
         }
     }
 
-    private fun latticeIndex(cell: Long, period: Long, wrap: Long): Int =
-        (if (period != 0L && cell >= wrap) cell - period else cell).toInt() and NOISE_MASK
+    private fun latticeIndex(cell: Long, period: Long, wrap: Long): Int {
+        val wrapped = if (period != 0L && cell >= wrap) wrap - period + (cell - wrap) % period else cell
+        return wrapped.toInt() and NOISE_MASK
+    }
 }
 
 private fun radians(angle: Double): Double = angle % 360.0 * PI / 180.0

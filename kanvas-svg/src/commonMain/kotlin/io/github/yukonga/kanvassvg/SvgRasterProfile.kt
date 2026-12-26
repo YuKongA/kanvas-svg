@@ -9,6 +9,7 @@ internal class SvgRasterSamples(val bytes: ByteArray, val channels: Int)
 // Native decoders may apply embedded color metadata. Remove that metadata before decoding
 // an image with an explicit source profile so it is applied to the original samples.
 internal fun svgRasterSamples(bytes: ByteArray, mime: String): SvgRasterSamples? {
+    if (mime == "image/avif") return avifRasterSamples(bytes)
     var removed = 0
     val channels = scanRasterProfile(bytes, mime) { start, end -> removed += end - start } ?: return null
     if (removed == 0) return SvgRasterSamples(bytes, channels)
@@ -164,6 +165,72 @@ private fun scanWebpProfile(bytes: ByteArray, remove: (Int, Int) -> Unit): Int? 
         offset = end
     }
     return if (offset == limit) 3 else null
+}
+
+// ISO BMFF stores explicit byte offsets (iloc/stco), so neutralize embedded colr boxes in-place
+// by renaming their 4CC to "free" rather than deleting bytes.
+private fun avifRasterSamples(bytes: ByteArray): SvgRasterSamples? {
+    if (bytes.size < 12 || !bytes.matchesAscii(4, "ftyp")) return null
+    val ftypSize = isobmffBoxSize(bytes, 0, bytes.size) ?: return null
+    if (ftypSize < 16) return null
+    val majorBrand = bytes.matchesAscii(8, "avif") || bytes.matchesAscii(8, "avis") || bytes.matchesAscii(8, "mif1")
+    val hasCompatibleAvif = !majorBrand && bytes.matchesAscii(8, "miaf") && run {
+        var offset = 16
+        var found = false
+        while (offset <= ftypSize - 4) {
+            if (bytes.matchesAscii(offset, "avif") || bytes.matchesAscii(offset, "avis")) {
+                found = true
+                break
+            }
+            offset += 4
+        }
+        found
+    }
+    if (!majorBrand && !hasCompatibleAvif) return null
+    var copy: ByteArray? = null
+    fun neutralizeColr(start: Int, end: Int, depth: Int) {
+        if (depth > 8) return
+        var offset = start
+        while (offset <= end - 8) {
+            val boxSize = isobmffBoxSize(bytes, offset, end) ?: return
+            val header = if (bytes.bigEndian32(offset) == 1) 16 else 8
+            val boxEnd = offset + boxSize
+            when {
+                bytes.matchesAscii(offset + 4, "colr") -> {
+                    val out = copy ?: bytes.copyOf().also { copy = it }
+                    out[offset + 4] = 'f'.code.toByte()
+                    out[offset + 5] = 'r'.code.toByte()
+                    out[offset + 6] = 'e'.code.toByte()
+                    out[offset + 7] = 'e'.code.toByte()
+                }
+                bytes.matchesAscii(offset + 4, "meta") && boxSize >= header + 4 ->
+                    neutralizeColr(offset + header + 4, boxEnd, depth + 1)
+                bytes.matchesAscii(offset + 4, "iprp") || bytes.matchesAscii(offset + 4, "ipco") ->
+                    neutralizeColr(offset + header, boxEnd, depth + 1)
+            }
+            offset = boxEnd
+        }
+    }
+    neutralizeColr(ftypSize, bytes.size, 0)
+    return SvgRasterSamples(copy ?: bytes, channels = 3)
+}
+
+private fun isobmffBoxSize(bytes: ByteArray, offset: Int, limit: Int): Int? {
+    if (offset > limit - 8) return null
+    val size32 = bytes.bigEndian32(offset).toLong() and 0xffffffffL
+    val size = when (size32) {
+        0L -> (limit - offset).toLong()
+        1L -> {
+            if (offset > limit - 16) return null
+            val high = bytes.bigEndian32(offset + 8).toLong() and 0xffffffffL
+            val low = bytes.bigEndian32(offset + 12).toLong() and 0xffffffffL
+            if (high != 0L) return null
+            low
+        }
+        else -> size32
+    }
+    val minSize = if (size32 == 1L) 16L else 8L
+    return if (size in minSize..(limit - offset).toLong()) size.toInt() else null
 }
 
 private fun ByteArray.matchesAscii(start: Int, text: String): Boolean =
