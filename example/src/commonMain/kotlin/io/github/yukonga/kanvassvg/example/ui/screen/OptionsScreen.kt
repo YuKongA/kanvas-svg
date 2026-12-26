@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import io.github.yukonga.kanvassvg.SvgInput
 import io.github.yukonga.kanvassvg.example.CssPreset
 import io.github.yukonga.kanvassvg.example.PlaygroundRenderConfig
+import io.github.yukonga.kanvassvg.example.RenderMode
 import io.github.yukonga.kanvassvg.example.SvgSample
 import io.github.yukonga.kanvassvg.example.ViewportParseResult
 import io.github.yukonga.kanvassvg.example.parseViewportInput
@@ -109,6 +110,7 @@ internal fun OptionsScreen(
         parseViewportInput(config.viewportWidthText, config.viewportHeightText)
     }
 
+    val renderModeItems = remember { RenderMode.entries.map { it.label } }
     val inputModeItems = remember { SvgInput.entries.map { it.name } }
     val maxBytesItems = remember { MaxBytesMiBOptions.map { "$it MiB" } }
     val scaleItems = remember { ScaleOptions.map { "${it.toInt()}x" } }
@@ -129,11 +131,14 @@ internal fun OptionsScreen(
     }
     val renderingSection: @Composable (Dp) -> Unit = { bottom ->
         RenderingCard(
+            renderMode = config.renderMode,
             maxRasterScale = config.maxRasterScale,
             maxRasterSide = config.maxRasterSide,
+            renderModeItems = renderModeItems,
             scaleItems = scaleItems,
             sideItems = sideItems,
             pageBackdrop = pageBackdrop,
+            onRenderModeChange = { onConfigChange(config.copy(renderMode = it)) },
             onMaxRasterScaleChange = { onConfigChange(config.copy(maxRasterScale = it)) },
             onMaxRasterSideChange = { onConfigChange(config.copy(maxRasterSide = it)) },
             bottomPadding = bottom,
@@ -319,27 +324,52 @@ private fun ParsingCard(
 
 @Composable
 private fun RenderingCard(
+    renderMode: RenderMode,
     maxRasterScale: Float,
     maxRasterSide: Int,
+    renderModeItems: List<String>,
     scaleItems: List<String>,
     sideItems: List<String>,
     pageBackdrop: LayerBackdrop?,
+    onRenderModeChange: (RenderMode) -> Unit,
     onMaxRasterScaleChange: (Float) -> Unit,
     onMaxRasterSideChange: (Int) -> Unit,
     bottomPadding: Dp,
 ) {
     OptionsCard(bottomPadding = bottomPadding) {
         GlassDropdownPreference(
-            title = "Max Raster Scale",
-            summary = "Output bitmap scale factor",
-            items = scaleItems,
-            selectedIndex = ScaleOptions.indexOf(maxRasterScale).coerceAtLeast(0),
-            onSelectedIndexChange = { onMaxRasterScaleChange(ScaleOptions[it]) },
+            title = "Render Mode",
+            summary = if (renderMode == RenderMode.GpuDirect) {
+                "Direct vector drawing onto Compose GPU Canvas"
+            } else {
+                "Offscreen ImageBitmap rasterization"
+            },
+            items = renderModeItems,
+            selectedIndex = renderMode.ordinal,
+            onSelectedIndexChange = { onRenderModeChange(RenderMode.entries[it]) },
             backdrop = pageBackdrop,
         )
+        AnimatedVisibility(
+            visible = renderMode == RenderMode.Raster,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            GlassDropdownPreference(
+                title = "Max Raster Scale",
+                summary = "Output bitmap scale factor",
+                items = scaleItems,
+                selectedIndex = ScaleOptions.indexOf(maxRasterScale).coerceAtLeast(0),
+                onSelectedIndexChange = { onMaxRasterScaleChange(ScaleOptions[it]) },
+                backdrop = pageBackdrop,
+            )
+        }
         GlassDropdownPreference(
             title = "Max Raster Side",
-            summary = "Maximum bitmap width or height",
+            summary = if (renderMode == RenderMode.GpuDirect) {
+                "Offscreen effect surface limit"
+            } else {
+                "Maximum bitmap width or height"
+            },
             items = sideItems,
             selectedIndex = SideOptions.indexOf(maxRasterSide).coerceAtLeast(0),
             onSelectedIndexChange = { onMaxRasterSideChange(SideOptions[it]) },

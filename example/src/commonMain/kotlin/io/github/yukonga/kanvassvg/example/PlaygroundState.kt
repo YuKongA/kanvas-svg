@@ -13,6 +13,11 @@ import io.github.yukonga.kanvassvg.parseSvgDocumentResult
 import kotlin.time.DurationUnit
 import kotlin.time.TimeSource
 
+internal enum class RenderMode(val label: String) {
+    GpuDirect("GPU Direct"),
+    Raster("Raster"),
+}
+
 internal enum class PreviewBackground(val label: String) {
     Checkerboard("Grid"),
     Light("Light"),
@@ -49,6 +54,7 @@ internal sealed interface PlaygroundSource {
 }
 
 internal data class PlaygroundRenderConfig(
+    val renderMode: RenderMode = RenderMode.GpuDirect,
     val inputMode: SvgInput = SvgInput.Static,
     val darkMode: Boolean = false,
     val maxBytes: Int = SvgParseOptions.DEFAULT_MAX_BYTES,
@@ -84,10 +90,15 @@ internal fun parseViewportInput(widthText: String, heightText: String): Viewport
 }
 
 internal class PlaygroundRenderSnapshot(
+    val renderMode: RenderMode,
     val sourceBytesCount: Int,
     val intrinsicWidth: Float?,
     val intrinsicHeight: Float?,
     val viewBox: SvgRect?,
+    val document: ParsedSvgDocument?,
+    val renderOptions: SvgRenderOptions?,
+    val layoutWidth: Int?,
+    val layoutHeight: Int?,
     val raster: SvgImageRaster?,
     val failure: SvgResult.Failure?,
     val parseDurationMs: Double,
@@ -138,10 +149,15 @@ internal class PlaygroundRenderSession {
                     cachedDocument = null
                     lastParseDurationMs = parseDurationMs
                     return PlaygroundRenderSnapshot(
+                        renderMode = config.renderMode,
                         sourceBytesCount = bytes.size,
                         intrinsicWidth = null,
                         intrinsicHeight = null,
                         viewBox = null,
+                        document = null,
+                        renderOptions = null,
+                        layoutWidth = null,
+                        layoutHeight = null,
                         raster = null,
                         failure = parseResult,
                         parseDurationMs = parseDurationMs,
@@ -164,10 +180,15 @@ internal class PlaygroundRenderSession {
         val viewportResult = parseViewportInput(config.viewportWidthText, config.viewportHeightText)
         if (viewportResult is ViewportParseResult.Invalid) {
             return PlaygroundRenderSnapshot(
+                renderMode = config.renderMode,
                 sourceBytesCount = bytes.size,
                 intrinsicWidth = document.intrinsicWidth,
                 intrinsicHeight = document.intrinsicHeight,
                 viewBox = document.viewBox,
+                document = document,
+                renderOptions = null,
+                layoutWidth = null,
+                layoutHeight = null,
                 raster = null,
                 failure = SvgResult.Failure(SvgFailureReason.InvalidOptions, viewportResult.message),
                 parseDurationMs = parseDurationMs,
@@ -176,8 +197,9 @@ internal class PlaygroundRenderSession {
             )
         }
 
+        val explicitViewport = (viewportResult as? ViewportParseResult.Valid)?.size
         val renderOptions = SvgRenderOptions {
-            viewport = (viewportResult as? ViewportParseResult.Valid)?.size
+            viewport = explicitViewport
             darkMode = config.darkMode
             maxRasterSide = config.maxRasterSide
             maxRasterScale = config.maxRasterScale
@@ -187,16 +209,65 @@ internal class PlaygroundRenderSession {
             styleSheetLoader = exampleStyleSheetLoader
         }
 
+        if (config.renderMode == RenderMode.GpuDirect) {
+            val layoutW = explicitViewport?.width ?: kotlin.math.round(document.intrinsicWidth).toInt().coerceAtLeast(1)
+            val layoutH = explicitViewport?.height ?: kotlin.math.round(document.intrinsicHeight).toInt().coerceAtLeast(1)
+            if (explicitViewport != null &&
+                (explicitViewport.width > renderOptions.maxLayoutSide || explicitViewport.height > renderOptions.maxLayoutSide)
+            ) {
+                return PlaygroundRenderSnapshot(
+                    renderMode = config.renderMode,
+                    sourceBytesCount = bytes.size,
+                    intrinsicWidth = document.intrinsicWidth,
+                    intrinsicHeight = document.intrinsicHeight,
+                    viewBox = document.viewBox,
+                    document = document,
+                    renderOptions = renderOptions,
+                    layoutWidth = null,
+                    layoutHeight = null,
+                    raster = null,
+                    failure = SvgResult.Failure(
+                        SvgFailureReason.InvalidOptions,
+                        "Viewport ${explicitViewport.width}x${explicitViewport.height} exceeds maxLayoutSide ${renderOptions.maxLayoutSide}",
+                    ),
+                    parseDurationMs = parseDurationMs,
+                    renderDurationMs = 0.0,
+                    reusedParsedDocument = canReuse,
+                )
+            }
+            return PlaygroundRenderSnapshot(
+                renderMode = config.renderMode,
+                sourceBytesCount = bytes.size,
+                intrinsicWidth = document.intrinsicWidth,
+                intrinsicHeight = document.intrinsicHeight,
+                viewBox = document.viewBox,
+                document = document,
+                renderOptions = renderOptions,
+                layoutWidth = layoutW,
+                layoutHeight = layoutH,
+                raster = null,
+                failure = null,
+                parseDurationMs = parseDurationMs,
+                renderDurationMs = 0.0,
+                reusedParsedDocument = canReuse,
+            )
+        }
+
         val renderMark = TimeSource.Monotonic.markNow()
         val renderResult = document.renderResult(renderOptions)
         val renderDurationMs = renderMark.elapsedNow().toDouble(DurationUnit.MILLISECONDS)
 
         return when (renderResult) {
             is SvgResult.Success -> PlaygroundRenderSnapshot(
+                renderMode = config.renderMode,
                 sourceBytesCount = bytes.size,
                 intrinsicWidth = document.intrinsicWidth,
                 intrinsicHeight = document.intrinsicHeight,
                 viewBox = document.viewBox,
+                document = document,
+                renderOptions = renderOptions,
+                layoutWidth = renderResult.value.width,
+                layoutHeight = renderResult.value.height,
                 raster = renderResult.value,
                 failure = null,
                 parseDurationMs = parseDurationMs,
@@ -205,10 +276,15 @@ internal class PlaygroundRenderSession {
             )
 
             is SvgResult.Failure -> PlaygroundRenderSnapshot(
+                renderMode = config.renderMode,
                 sourceBytesCount = bytes.size,
                 intrinsicWidth = document.intrinsicWidth,
                 intrinsicHeight = document.intrinsicHeight,
                 viewBox = document.viewBox,
+                document = document,
+                renderOptions = renderOptions,
+                layoutWidth = null,
+                layoutHeight = null,
                 raster = null,
                 failure = renderResult,
                 parseDurationMs = parseDurationMs,

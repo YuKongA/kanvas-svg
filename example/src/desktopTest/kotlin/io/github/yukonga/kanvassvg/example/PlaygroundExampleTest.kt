@@ -1,9 +1,19 @@
 package io.github.yukonga.kanvassvg.example
 
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asComposeCanvas
+import androidx.compose.ui.graphics.asComposeImageBitmap
 import io.github.yukonga.kanvassvg.SvgFailureReason
 import io.github.yukonga.kanvassvg.SvgInput
+import io.github.yukonga.kanvassvg.SvgResult
 import io.github.yukonga.kanvassvg.SvgSize
+import org.jetbrains.skia.Bitmap as SkBitmap
+import org.jetbrains.skia.Canvas as SkCanvas
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorSpace
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.ImageInfo
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -16,11 +26,45 @@ import kotlin.test.assertTrue
 class PlaygroundExampleTest {
 
     @Test
+    fun defaultsToGpuDirectAndAllCatalogSamplesDrawCleanly() {
+        assertEquals(RenderMode.GpuDirect, PlaygroundRenderConfig().renderMode)
+        for (sample in SvgSampleCatalog.samples) {
+            val snapshot = evaluatePlaygroundRender(
+                source = PlaygroundSource.Text(sample.title, sample.svg),
+                config = PlaygroundRenderConfig(
+                    inputMode = sample.defaultInput,
+                    darkMode = sample.defaultDarkMode,
+                ),
+            )
+            assertNull(snapshot.failure, "Sample '${sample.id}' failed: ${snapshot.failure}")
+            assertEquals(RenderMode.GpuDirect, snapshot.renderMode)
+            assertNull(snapshot.raster, "GPU Direct mode should not allocate an offscreen raster bitmap")
+            val doc = assertNotNull(snapshot.document, "Sample '${sample.id}' missing parsed document")
+            val options = assertNotNull(snapshot.renderOptions, "Sample '${sample.id}' missing render options")
+            val w = assertNotNull(snapshot.layoutWidth).coerceIn(1, 256)
+            val h = assertNotNull(snapshot.layoutHeight).coerceIn(1, 256)
+            val bitmap = SkBitmap().apply {
+                allocPixelsFlags(ImageInfo(w, h, ColorType.RGBA_8888, ColorAlphaType.PREMUL, ColorSpace.sRGB), true)
+            }
+            val skCanvas = SkCanvas(bitmap)
+            try {
+                val drawOutcome = doc.drawResult(skCanvas.asComposeCanvas(), Size(w.toFloat(), h.toFloat()), options)
+                assertIs<SvgResult.Success<*>>(drawOutcome, "Direct GPU draw failed for '${sample.id}': $drawOutcome")
+            } finally {
+                skCanvas.close()
+            }
+            assertTrue(hasVisiblePixels(bitmap.setImmutable().asComposeImageBitmap()), "Sample '${sample.id}' drew transparent")
+            bitmap.close()
+        }
+    }
+
+    @Test
     fun allCatalogSamplesRenderCleanly() {
         for (sample in SvgSampleCatalog.samples) {
             val snapshot = evaluatePlaygroundRender(
                 source = PlaygroundSource.Text(sample.title, sample.svg),
                 config = PlaygroundRenderConfig(
+                    renderMode = RenderMode.Raster,
                     inputMode = sample.defaultInput,
                     darkMode = sample.defaultDarkMode,
                 ),
@@ -43,11 +87,11 @@ class PlaygroundExampleTest {
         val bytes = sample.svg.encodeToByteArray()
         val session = PlaygroundRenderSession()
 
-        val first = session.render(bytes, PlaygroundRenderConfig(darkMode = false))
+        val first = session.render(bytes, PlaygroundRenderConfig(renderMode = RenderMode.Raster, darkMode = false))
         assertNull(first.failure)
         assertFalse(first.reusedParsedDocument)
 
-        val second = session.render(bytes, PlaygroundRenderConfig(darkMode = true))
+        val second = session.render(bytes, PlaygroundRenderConfig(renderMode = RenderMode.Raster, darkMode = true))
         assertNull(second.failure)
         assertTrue(second.reusedParsedDocument)
 
@@ -65,9 +109,9 @@ class PlaygroundExampleTest {
         val bytes = sample.svg.encodeToByteArray()
         val session = PlaygroundRenderSession()
 
-        val sun = session.render(bytes, PlaygroundRenderConfig(fragment = "icon-sun"))
-        val moon = session.render(bytes, PlaygroundRenderConfig(fragment = "icon-moon"))
-        val star = session.render(bytes, PlaygroundRenderConfig(fragment = "icon-star"))
+        val sun = session.render(bytes, PlaygroundRenderConfig(renderMode = RenderMode.Raster, fragment = "icon-sun"))
+        val moon = session.render(bytes, PlaygroundRenderConfig(renderMode = RenderMode.Raster, fragment = "icon-moon"))
+        val star = session.render(bytes, PlaygroundRenderConfig(renderMode = RenderMode.Raster, fragment = "icon-star"))
 
         val sunPixels = readAllPixels(assertNotNull(sun.raster).bitmap)
         val moonPixels = readAllPixels(assertNotNull(moon.raster).bitmap)
@@ -84,11 +128,11 @@ class PlaygroundExampleTest {
         val sample = SvgSampleCatalog.samples.first { it.id == "readme-restricted" }
         val source = PlaygroundSource.Text(sample.title, sample.svg)
 
-        val staticResult = evaluatePlaygroundRender(source, PlaygroundRenderConfig(inputMode = SvgInput.Static))
+        val staticResult = evaluatePlaygroundRender(source, PlaygroundRenderConfig(renderMode = RenderMode.Raster, inputMode = SvgInput.Static))
         assertNull(staticResult.failure)
         assertNotNull(staticResult.raster)
 
-        val readmeResult = evaluatePlaygroundRender(source, PlaygroundRenderConfig(inputMode = SvgInput.Readme))
+        val readmeResult = evaluatePlaygroundRender(source, PlaygroundRenderConfig(renderMode = RenderMode.Raster, inputMode = SvgInput.Readme))
         assertNull(readmeResult.raster)
         val failure = assertNotNull(readmeResult.failure)
         assertEquals(SvgFailureReason.InvalidInput, failure.reason)
@@ -100,8 +144,8 @@ class PlaygroundExampleTest {
         val bytes = sample.svg.encodeToByteArray()
         val session = PlaygroundRenderSession()
 
-        val light = session.render(bytes, PlaygroundRenderConfig(darkMode = false))
-        val dark = session.render(bytes, PlaygroundRenderConfig(darkMode = true))
+        val light = session.render(bytes, PlaygroundRenderConfig(renderMode = RenderMode.Raster, darkMode = false))
+        val dark = session.render(bytes, PlaygroundRenderConfig(renderMode = RenderMode.Raster, darkMode = true))
 
         assertNull(light.failure)
         assertNull(dark.failure)
@@ -119,11 +163,12 @@ class PlaygroundExampleTest {
         val bytes = sample.svg.encodeToByteArray()
         val session = PlaygroundRenderSession()
 
-        val base = session.render(bytes, PlaygroundRenderConfig(maxRasterScale = 1f))
-        val scaled = session.render(bytes, PlaygroundRenderConfig(maxRasterScale = 3f))
+        val base = session.render(bytes, PlaygroundRenderConfig(renderMode = RenderMode.Raster, maxRasterScale = 1f))
+        val scaled = session.render(bytes, PlaygroundRenderConfig(renderMode = RenderMode.Raster, maxRasterScale = 3f))
         val styled = session.render(
             bytes,
             PlaygroundRenderConfig(
+                renderMode = RenderMode.Raster,
                 maxRasterScale = 1f,
                 additionalCss = sample.suggestedCssPresets.first().css,
             ),
@@ -131,6 +176,7 @@ class PlaygroundExampleTest {
         val resized = session.render(
             bytes,
             PlaygroundRenderConfig(
+                renderMode = RenderMode.Raster,
                 maxRasterScale = 1f,
                 viewportWidthText = "180",
                 viewportHeightText = "120",
@@ -186,6 +232,7 @@ class PlaygroundExampleTest {
         val clamped = session.render(
             bytes,
             PlaygroundRenderConfig(
+                renderMode = RenderMode.Raster,
                 maxBytes = bytes.size + 1024,
                 maxRasterSide = 128,
                 maxRasterScale = 4f,

@@ -177,6 +177,7 @@ internal fun KanvasSvgExampleAppInternal(
 
     LaunchedEffect(
         source,
+        config.renderMode,
         config.inputMode,
         config.darkMode,
         config.maxBytes,

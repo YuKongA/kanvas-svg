@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -43,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +61,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -77,6 +80,7 @@ import io.github.yukonga.kanvassvg.SvgResult
 import io.github.yukonga.kanvassvg.example.PlaygroundRenderConfig
 import io.github.yukonga.kanvassvg.example.PlaygroundRenderSnapshot
 import io.github.yukonga.kanvassvg.example.PreviewBackground
+import io.github.yukonga.kanvassvg.example.RenderMode
 import io.github.yukonga.kanvassvg.example.SvgSample
 import io.github.yukonga.kanvassvg.example.ZoomMode
 import io.github.yukonga.kanvassvg.example.formatMetricFloat
@@ -120,6 +124,8 @@ import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.LocalDismissState
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.abs
+import kotlin.time.DurationUnit
+import kotlin.time.TimeSource
 
 private val CardInsidePadding = PaddingValues(16.dp)
 private val StageControlsPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
@@ -146,6 +152,8 @@ internal fun PreviewScreen(
     val scrollBehavior = MiuixScrollBehavior()
     val backdrop = rememberBlurBackdrop()
     var showSampleSheet by rememberSaveable { mutableStateOf(false) }
+    var directDrawMs by remember(snapshot) { mutableDoubleStateOf(0.0) }
+    var directDrawFailure by remember(snapshot) { mutableStateOf<SvgResult.Failure?>(null) }
     val activeSampleKey = activeSample?.id ?: "local:${localFileLabel ?: originalSourceLabel}"
     val stageTouchGuard = LocalStageTouchGuard.current
     val density = LocalDensity.current
@@ -205,9 +213,16 @@ internal fun PreviewScreen(
                                     sampleKey = activeSampleKey,
                                     snapshot = snapshot,
                                     isRendering = isRendering,
+                                    renderMode = config.renderMode,
                                     previewBackground = config.previewBackground,
                                     zoomMode = config.zoomMode,
                                     stageHeight = 380.dp,
+                                    directDrawFailure = directDrawFailure,
+                                    onDirectDrawMetrics = { ms, failure ->
+                                        directDrawMs = ms
+                                        directDrawFailure = failure
+                                    },
+                                    onRenderModeChange = { onConfigChange(config.copy(renderMode = it)) },
                                     onBackgroundChange = { onConfigChange(config.copy(previewBackground = it)) },
                                     onZoomModeChange = { onConfigChange(config.copy(zoomMode = it)) },
                                     bottomPadding = 0.dp,
@@ -233,6 +248,9 @@ internal fun PreviewScreen(
                                 RenderStatusCard(
                                     snapshot = snapshot,
                                     inputModeLabel = config.inputMode.name,
+                                    renderModeLabel = config.renderMode.label,
+                                    directDrawMs = directDrawMs,
+                                    directDrawFailure = directDrawFailure,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(LocalCardHorizontalPadding.current),
@@ -253,9 +271,16 @@ internal fun PreviewScreen(
                             sampleKey = activeSampleKey,
                             snapshot = snapshot,
                             isRendering = isRendering,
+                            renderMode = config.renderMode,
                             previewBackground = config.previewBackground,
                             zoomMode = config.zoomMode,
                             stageHeight = 256.dp,
+                            directDrawFailure = directDrawFailure,
+                            onDirectDrawMetrics = { ms, failure ->
+                                directDrawMs = ms
+                                directDrawFailure = failure
+                            },
+                            onRenderModeChange = { onConfigChange(config.copy(renderMode = it)) },
                             onBackgroundChange = { onConfigChange(config.copy(previewBackground = it)) },
                             onZoomModeChange = { onConfigChange(config.copy(zoomMode = it)) },
                             bottomPadding = 6.dp,
@@ -289,6 +314,9 @@ internal fun PreviewScreen(
                         RenderStatusCard(
                             snapshot = snapshot,
                             inputModeLabel = config.inputMode.name,
+                            renderModeLabel = config.renderMode.label,
+                            directDrawMs = directDrawMs,
+                            directDrawFailure = directDrawFailure,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(LocalCardHorizontalPadding.current),
@@ -432,22 +460,32 @@ private fun SvgHeroStageSection(
     sampleKey: String,
     snapshot: PlaygroundRenderSnapshot?,
     isRendering: Boolean,
+    renderMode: RenderMode,
     previewBackground: PreviewBackground,
     zoomMode: ZoomMode,
     stageHeight: Dp,
+    directDrawFailure: SvgResult.Failure?,
+    onDirectDrawMetrics: (Double, SvgResult.Failure?) -> Unit,
+    onRenderModeChange: (RenderMode) -> Unit,
     onBackgroundChange: (PreviewBackground) -> Unit,
     onZoomModeChange: (ZoomMode) -> Unit,
     bottomPadding: Dp,
     modifier: Modifier = Modifier,
 ) {
+    val renderModeLabels = remember { RenderMode.entries.map { it.label } }
     val backgroundLabels = remember { PreviewBackground.entries.map { it.label } }
     val zoomLabels = remember { ZoomMode.entries.map { it.label } }
     val stageBorderColor = MiuixTheme.colorScheme.outline.copy(alpha = 0.25f)
     var interactiveScale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     val currentZoomMode by rememberUpdatedState(zoomMode)
-    val hasRaster = snapshot?.raster != null && snapshot.failure == null
-    val currentHasRaster by rememberUpdatedState(hasRaster)
+    val effectiveFailure = snapshot?.failure ?: if (snapshot?.renderMode == RenderMode.GpuDirect) directDrawFailure else null
+    val hasContent = snapshot != null && effectiveFailure == null && (
+        (snapshot.renderMode == RenderMode.Raster && snapshot.raster != null) ||
+            (snapshot.renderMode == RenderMode.GpuDirect && snapshot.document != null && snapshot.renderOptions != null)
+        )
+    val currentHasContent by rememberUpdatedState(hasContent)
+    val currentOnDirectDrawMetrics by rememberUpdatedState(onDirectDrawMetrics)
     val stageTouchGuard = LocalStageTouchGuard.current
 
     LaunchedEffect(sampleKey, zoomMode) {
@@ -505,7 +543,7 @@ private fun SvgHeroStageSection(
                             val centroid = event.calculateCentroid(useCurrent = false)
                             totalDrag += panChange.getDistance()
 
-                            if (currentHasRaster && (zoomChange != 1f || panChange != Offset.Zero)) {
+                            if (currentHasContent && (zoomChange != 1f || panChange != Offset.Zero)) {
                                 val prevScale = interactiveScale
                                 val nextScale = (prevScale * zoomChange).coerceIn(0.5f, 6f)
                                 val center = Offset(size.width / 2f, size.height / 2f)
@@ -538,7 +576,7 @@ private fun SvgHeroStageSection(
                             }
                         }
 
-                        if (currentHasRaster && !multiTouchSeen && totalDrag < touchSlop) {
+                        if (currentHasContent && !multiTouchSeen && totalDrag < touchSlop) {
                             if (lastUpTime - lastTapTimeMs <= doubleTapTimeout) {
                                 interactiveScale = 1f
                                 panOffset = Offset.Zero
@@ -557,13 +595,56 @@ private fun SvgHeroStageSection(
             )
 
             val raster = snapshot?.raster
-            val failure = snapshot?.failure
+            val directDoc = snapshot?.document
+            val directOptions = snapshot?.renderOptions
             when {
-                failure != null -> {
+                effectiveFailure != null -> {
                     StageFailureBox(
-                        failure = failure,
+                        failure = effectiveFailure,
                         modifier = Modifier.padding(16.dp),
                     )
+                }
+
+                snapshot?.renderMode == RenderMode.GpuDirect && directDoc != null && directOptions != null -> {
+                    val layoutW = (snapshot.layoutWidth ?: 300).coerceAtLeast(1).toFloat()
+                    val layoutH = (snapshot.layoutHeight ?: 150).coerceAtLeast(1).toFloat()
+                    val zoomScale = when (zoomMode) {
+                        ZoomMode.Fit -> null
+                        ZoomMode.Actual100 -> 1f
+                        ZoomMode.Zoom200 -> 2f
+                    }
+                    val drawMetricsRecorded = remember(snapshot, zoomMode) { booleanArrayOf(false) }
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val paddingPx = 16.dp.toPx()
+                        val (baseW, baseH) = if (zoomScale == null) {
+                            val availW = (size.width - paddingPx * 2f).coerceAtLeast(1f)
+                            val availH = (size.height - paddingPx * 2f).coerceAtLeast(1f)
+                            val fitScale = minOf(availW / layoutW, availH / layoutH)
+                            (layoutW * fitScale) to (layoutH * fitScale)
+                        } else {
+                            (layoutW * zoomScale * density) to (layoutH * zoomScale * density)
+                        }
+                        val left = (size.width - baseW) / 2f + panOffset.x
+                        val top = (size.height - baseH) / 2f + panOffset.y
+                        val mark = TimeSource.Monotonic.markNow()
+                        var outcome: SvgResult<*> = SvgResult.Success(Unit)
+                        withTransform({
+                            translate(left = left, top = top)
+                            scale(
+                                scaleX = interactiveScale,
+                                scaleY = interactiveScale,
+                                pivot = Offset(baseW / 2f, baseH / 2f),
+                            )
+                        }) {
+                            outcome = directDoc.drawResult(drawContext.canvas, Size(baseW, baseH), directOptions)
+                        }
+                        val elapsedMs = mark.elapsedNow().toDouble(DurationUnit.MILLISECONDS)
+                        val drawFailure = outcome as? SvgResult.Failure
+                        if (!drawMetricsRecorded[0] || drawFailure != null) {
+                            drawMetricsRecorded[0] = true
+                            currentOnDirectDrawMetrics(elapsedMs, drawFailure)
+                        }
+                    }
                 }
 
                 raster != null -> {
@@ -637,7 +718,7 @@ private fun SvgHeroStageSection(
             }
 
             StageResetPill(
-                hasRaster = hasRaster,
+                hasRaster = hasContent,
                 scaleProvider = { interactiveScale },
                 panOffsetProvider = { panOffset },
                 stageTouchGuard = stageTouchGuard,
@@ -656,6 +737,12 @@ private fun SvgHeroStageSection(
             insideMargin = StageControlsPadding,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                StageControlRow(
+                    label = "Mode",
+                    options = renderModeLabels,
+                    selectedIndex = renderMode.ordinal,
+                    onSelect = { onRenderModeChange(RenderMode.entries[it]) },
+                )
                 StageControlRow(
                     label = "Canvas",
                     options = backgroundLabels,
@@ -853,9 +940,13 @@ private fun StageFailureBox(
 private fun RenderStatusCard(
     snapshot: PlaygroundRenderSnapshot?,
     inputModeLabel: String,
+    renderModeLabel: String,
+    directDrawMs: Double,
+    directDrawFailure: SvgResult.Failure?,
     modifier: Modifier = Modifier,
 ) {
-    val failure = snapshot?.failure
+    val failure = snapshot?.failure ?: if (snapshot?.renderMode == RenderMode.GpuDirect) directDrawFailure else null
+    val effectiveRenderMs = if (snapshot?.renderMode == RenderMode.GpuDirect) directDrawMs else (snapshot?.renderDurationMs ?: 0.0)
     val targetContainer = if (failure != null) {
         PlaygroundStatusColors.errorContainer()
     } else {
@@ -921,7 +1012,7 @@ private fun RenderStatusCard(
             snapshot != null -> {
                 val parseColor = PlaygroundStatusColors.pipelineParse()
                 val renderColor = PlaygroundStatusColors.pipelineRender()
-                val totalMs = snapshot.parseDurationMs + snapshot.renderDurationMs
+                val totalMs = snapshot.parseDurationMs + effectiveRenderMs
                 val targetParseRatio = if (totalMs > 0.0) {
                     (snapshot.parseDurationMs / totalMs).toFloat().coerceIn(0f, 1f)
                 } else {
@@ -965,6 +1056,7 @@ private fun RenderStatusCard(
                                 contentColor = PlaygroundStatusColors.successContent(),
                             )
                         }
+                        BadgeLabel(renderModeLabel)
                         BadgeLabel(inputModeLabel)
                     }
                 }
@@ -982,8 +1074,8 @@ private fun RenderStatusCard(
                         modifier = Modifier.weight(1f),
                     )
                     PipelineMetricColumn(
-                        label = "Render",
-                        value = "${formatOneDecimal(snapshot.renderDurationMs)} ms",
+                        label = if (snapshot.renderMode == RenderMode.GpuDirect) "Draw" else "Render",
+                        value = "${formatOneDecimal(effectiveRenderMs)} ms",
                         dotColor = renderColor,
                         modifier = Modifier.weight(1f),
                     )
@@ -1003,7 +1095,7 @@ private fun RenderStatusCard(
                             val gapPx = 3.dp.toPx()
                             val minSegPx = size.height
                             val hasParse = snapshot.parseDurationMs > 0.0
-                            val hasRender = snapshot.renderDurationMs > 0.0
+                            val hasRender = effectiveRenderMs > 0.0
                             when {
                                 hasParse && hasRender -> {
                                     val available = (size.width - gapPx).coerceAtLeast(0f)
@@ -1099,6 +1191,8 @@ private fun TelemetrySection(
     modifier: Modifier = Modifier,
 ) {
     val raster = snapshot?.raster
+    val layoutW = snapshot?.layoutWidth
+    val layoutH = snapshot?.layoutHeight
     val vb = snapshot?.viewBox
     val viewBoxText = if (vb != null) {
         "${formatMetricFloat(vb.minX)} ${formatMetricFloat(vb.minY)} ${formatMetricFloat(vb.width)} ${formatMetricFloat(vb.height)}"
@@ -1125,6 +1219,24 @@ private fun TelemetrySection(
                     title = "Bitmap",
                     badge = "PX",
                     value = "${raster.bitmap.width} × ${raster.bitmap.height}",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        } else if (snapshot?.renderMode == RenderMode.GpuDirect && snapshot.failure == null && layoutW != null && layoutH != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                MetricTileCard(
+                    title = "Layout",
+                    badge = "CSS",
+                    value = "$layoutW × $layoutH",
+                    modifier = Modifier.weight(1f),
+                )
+                MetricTileCard(
+                    title = "Output",
+                    badge = "GPU",
+                    value = "Vector",
                     modifier = Modifier.weight(1f),
                 )
             }
