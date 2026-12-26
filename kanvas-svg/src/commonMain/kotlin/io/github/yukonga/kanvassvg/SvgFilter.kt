@@ -49,6 +49,9 @@ internal fun svgFilter(
             originY = primitiveOriginY.toDouble(),
             relativeWidth = relativeWidth,
             relativeHeight = relativeHeight,
+            surfaceScaleX = surfaceScaleX.toDouble(),
+            surfaceScaleY = surfaceScaleY.toDouble(),
+            zScale = primitiveZScale.toDouble(),
             viewport = viewport,
             styleOf = styleOf,
             colorFor = colorFor,
@@ -1020,7 +1023,7 @@ private const val NOISE_MASK = NOISE_SIDE - 1
 private const val NOISE_RANDOM_MODULUS = 2_147_483_647L
 
 private class NoiseAxis(frequency: Double, start: Int, size: Int, private val origin: Double, stitch: Boolean) {
-    private val scale: Double
+    val scale: Double
     val period: Long
     val wrap: Long
 
@@ -1050,9 +1053,9 @@ private class NoiseAxis(frequency: Double, start: Int, size: Int, private val or
 
 // SVG 1.1 fixes both the seed generator and the ordering of the four gradient tables.
 private class FilterNoise(seed: Long) {
-    private val lattice = IntArray(NOISE_SIDE * 2) { it and NOISE_MASK }
-    private val gx = Array(4) { DoubleArray(NOISE_SIDE) }
-    private val gy = Array(4) { DoubleArray(NOISE_SIDE) }
+    val lattice = IntArray(NOISE_SIDE * 2) { it and NOISE_MASK }
+    val gx = Array(4) { DoubleArray(NOISE_SIDE) }
+    val gy = Array(4) { DoubleArray(NOISE_SIDE) }
 
     init {
         val limit = NOISE_RANDOM_MODULUS - 1
@@ -1631,6 +1634,76 @@ internal fun svgTransferTable(node: SvgNode, childName: String): ByteArray? {
         (func(index / 255.0).coerceIn(0.0, 1.0) * 255.0).roundToInt().toByte()
     }
 }
+
+internal fun svgTransferFuncSpec(node: SvgNode, childName: String): PlatformTransferFunc? {
+    val child = node.children.lastOrNull { it.name == childName } ?: return null
+    return when (child["type"]) {
+        null, "identity" -> null
+        "linear" -> {
+            val slope = number(child, "slope", 1.0)
+            val intercept = number(child, "intercept")
+            if (slope == 1.0 && intercept == 0.0) null
+            else PlatformTransferFunc.Linear(slope.toFloat(), intercept.toFloat())
+        }
+        "gamma" -> {
+            val amplitude = number(child, "amplitude", 1.0)
+            val exponent = number(child, "exponent", 1.0)
+            val offset = number(child, "offset")
+            if (amplitude == 1.0 && exponent == 1.0 && offset == 0.0) null
+            else PlatformTransferFunc.Gamma(amplitude.toFloat(), exponent.toFloat(), offset.toFloat())
+        }
+        "table", "discrete" -> {
+            val values = svgNumbers(child["tableValues"])
+            when {
+                values.isEmpty() -> null
+                values.size == 1 -> PlatformTransferFunc.Linear(0f, values[0])
+                else -> PlatformTransferFunc.Table(values.toFloatArray(), discrete = child["type"] == "discrete")
+            }
+        }
+        else -> throw IllegalArgumentException("Invalid SVG component transfer type")
+    }
+}
+
+internal data class SvgNoiseAxisSpec(val scale: Double, val period: Long, val wrap: Long)
+
+internal fun svgNoiseAxisSpec(frequency: Double, start: Int, size: Int, origin: Double, stitch: Boolean): SvgNoiseAxisSpec {
+    val axis = NoiseAxis(frequency, start, size, origin, stitch)
+    return SvgNoiseAxisSpec(axis.scale, axis.period, axis.wrap)
+}
+
+/**
+ * Packs the W3C SVG 1.1 Perlin noise permutation table and 16-bit gradients into a 256×9 opaque ARGB LUT:
+ * - Row 0: `lattice[x]` in R channel
+ * - Row `1 + 2*c`: 16-bit `gx[c][x]` mapped from `[-1, 1]` to `[0, 65535]` across `(R=hi, G=lo)`
+ * - Row `2 + 2*c`: 16-bit `gy[c][x]` mapped from `[-1, 1]` to `[0, 65535]` across `(R=hi, G=lo)`
+ * Alpha is always `0xFF` so premultiplied sampling preserves exact RGB bytes.
+ */
+internal fun buildSvgNoiseLutPixels(seed: Long): IntArray {
+    val noise = FilterNoise(seed)
+    val pixels = IntArray(NOISE_SIDE * 9)
+    for (x in 0 until NOISE_SIDE) {
+        pixels[x] = 0xff000000.toInt() or (noise.lattice[x] shl 16)
+    }
+    for (c in 0 until 4) {
+        val rowX = (1 + 2 * c) * NOISE_SIDE
+        val rowY = (2 + 2 * c) * NOISE_SIDE
+        val gx = noise.gx[c]
+        val gy = noise.gy[c]
+        for (x in 0 until NOISE_SIDE) {
+            val qx = (((gx[x] + 1.0) * 0.5).coerceIn(0.0, 1.0) * 65535.0).roundToInt()
+            val qy = (((gy[x] + 1.0) * 0.5).coerceIn(0.0, 1.0) * 65535.0).roundToInt()
+            pixels[rowX + x] = 0xff000000.toInt() or ((qx ushr 8) shl 16) or ((qx and 0xff) shl 8)
+            pixels[rowY + x] = 0xff000000.toInt() or ((qy ushr 8) shl 16) or ((qy and 0xff) shl 8)
+        }
+    }
+    return pixels
+}
+
+internal fun svgSrgbToLinearChannel(c: Double): Double =
+    if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
+
+internal fun svgLinearToSrgbChannel(c: Double): Double =
+    if (c <= 0.0031308) c * 12.92 else 1.055 * c.pow(1.0 / 2.4) - 0.055
 
 private fun transferFunction(node: SvgNode): ((Double) -> Double)? = when (node["type"]) {
     null, "identity" -> null

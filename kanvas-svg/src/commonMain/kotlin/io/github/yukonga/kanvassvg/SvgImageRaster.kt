@@ -391,6 +391,8 @@ public class ParsedSvgDocument internal constructor(
     private val parseOptions: SvgParseOptions,
 ) {
     private val metrics by lazy { measureSvgDocument(document, parseOptions.input) }
+    private val displayListCache = SvgDisplayListCache()
+    internal val displayListCacheHits: Int get() = displayListCache.hitCount
 
     /** Intrinsic layout width in CSS pixels derived from the root `<svg>` element and inline styles. */
     public val intrinsicWidth: Float get() = metrics.intrinsicWidth
@@ -485,8 +487,33 @@ public class ParsedSvgDocument internal constructor(
             }
             SvgViewport(explicitViewport.width.toFloat(), explicitViewport.height.toFloat(), dpi = options.renderDpi)
         }
+        val cacheKey = DisplayListCacheKey(options, size.width.toBits(), size.height.toBits())
+        if (size.width.isFinite() && size.height.isFinite() && size.width > 0f && size.height > 0f) {
+            displayListCache.tryReplay(cacheKey, canvas, size.width, size.height)?.let { links ->
+                return SvgResult.Success(links)
+            }
+        }
+        var usedExternalCallbacks = false
+        val trackedImageResolver = options.imageResolver?.let { resolver ->
+            SvgImageResolver { href ->
+                usedExternalCallbacks = true
+                resolver.resolve(href)
+            }
+        }
+        val trackedFontResolver = options.fontResolver?.let { resolver ->
+            SvgFontResolver { family, weight, italic ->
+                usedExternalCallbacks = true
+                resolver.resolve(family, weight, italic)
+            }
+        }
+        val trackedStyleSheetLoader: ((String) -> String?)? = options.styleSheetLoader?.let { loader ->
+            { href ->
+                usedExternalCallbacks = true
+                loader.load(href)
+            }
+        }
         val fonts = if (parseOptions.input == SvgInput.Static) {
-            options.fontResolver?.let { SvgFontResources(it, parseOptions.maxBytes) }
+            trackedFontResolver?.let { SvgFontResources(it, parseOptions.maxBytes) }
         } else null
         return try {
             drawSvgToCanvasResult(
@@ -500,10 +527,10 @@ public class ParsedSvgDocument internal constructor(
                 input = parseOptions.input,
                 fragment = options.fragment,
                 documentViewport = viewport,
-                imageResolver = options.imageResolver,
+                imageResolver = trackedImageResolver,
                 darkMode = options.darkMode,
                 fonts = fonts,
-                styleSheetLoader = options.styleSheetLoader?.let { loader -> loader::load },
+                styleSheetLoader = trackedStyleSheetLoader,
                 additionalCss = options.additionalCss,
                 defaultFontFamily = options.defaultFontFamily,
                 renderDpi = options.renderDpi,
@@ -511,6 +538,9 @@ public class ParsedSvgDocument internal constructor(
                 preserveAspectRatioOverride = options.preserveAspectRatio,
                 targetId = options.targetId,
                 softwareFiltering = options.softwareFiltering,
+                cache = displayListCache,
+                cacheKey = cacheKey,
+                canCache = { !usedExternalCallbacks },
             )
         } finally {
             fonts?.close()

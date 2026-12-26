@@ -142,6 +142,13 @@ internal actual class Canvas private constructor(
         canvasHeight = height,
     )
 
+    internal constructor(skCanvas: SkCanvas, width: Int, height: Int) : this(
+        skCanvas,
+        ownsBitmap = false,
+        canvasWidth = width,
+        canvasHeight = height,
+    )
+
     actual val width: Int get() = canvasWidth
     actual val height: Int get() = canvasHeight
     actual val isHardwareAccelerated: Boolean get() = !ownsBitmap

@@ -2,6 +2,7 @@ package io.github.yukonga.kanvassvg
 
 import android.annotation.TargetApi
 import android.graphics.Bitmap as AndroidBitmap
+import android.graphics.BitmapShader as AndroidBitmapShader
 import android.graphics.BlendMode as AndroidBlendMode
 import android.graphics.BlendModeColorFilter
 import android.graphics.ColorMatrix
@@ -19,6 +20,7 @@ import android.os.Build
 import io.github.yukonga.kanvassvg.graphics.Bitmap
 import io.github.yukonga.kanvassvg.graphics.BlendMode
 import io.github.yukonga.kanvassvg.graphics.Canvas
+import io.github.yukonga.kanvassvg.graphics.Color
 import io.github.yukonga.kanvassvg.graphics.Matrix
 import io.github.yukonga.kanvassvg.graphics.Rect
 import io.github.yukonga.kanvassvg.graphics.RectF
@@ -29,6 +31,7 @@ import kotlin.math.roundToInt
 
 // Amortize HardwareRenderer/ImageReader synchronization only on non-trivial offscreen surfaces.
 private const val ANDROID_OFFSCREEN_GPU_MIN_PIXELS = 4_096L
+private const val ANDROID_MORPHOLOGY_MAX_RADIUS = 32
 
 internal actual fun tryPlatformCssFilter(
     functions: List<CssFilter.Function>,
@@ -205,8 +208,11 @@ private object AndroidRenderEffectBuilder {
         val fullSurface = Rect(0, 0, graph.width, graph.height)
         if (graph.ops.any { it.region != fullSurface }) return null
 
+        val hasAgsl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
         var sourceAlpha: RenderEffect? = null
         val results = arrayOfNulls<RenderEffect>(graph.ops.size)
+        // Zero-input procedural shaders (feTurbulence, feFlood) can also feed feDisplacementMap directly on AGSL.
+        val proceduralShaders = arrayOfNulls<AndroidShader>(graph.ops.size)
 
         fun inputEffect(ref: Int): RenderEffect? = when (ref) {
             PLATFORM_FILTER_SOURCE_GRAPHIC -> null
@@ -219,12 +225,19 @@ private object AndroidRenderEffectBuilder {
         fun nonNullEffect(ref: Int): RenderEffect =
             inputEffect(ref) ?: RenderEffect.createOffsetEffect(0f, 0f)
 
+        fun toLinear(input: RenderEffect?): RenderEffect? =
+            if (!hasAgsl) null else AndroidAgslShaders.srgbToLinearEffect(input)
+
+        fun toSrgb(input: RenderEffect): RenderEffect? =
+            if (!hasAgsl) null else AndroidAgslShaders.linearToSrgbEffect(input)
+
         for ((index, op) in graph.ops.withIndex()) {
             val built: RenderEffect = when (op) {
                 is PlatformFilterOp.Flood -> {
                     val shader = android.graphics.LinearGradient(
                         0f, 0f, 1f, 0f, op.colorArgb, op.colorArgb, AndroidShader.TileMode.CLAMP,
                     )
+                    proceduralShaders[index] = shader
                     RenderEffect.createShaderEffect(shader)
                 }
                 is PlatformFilterOp.Offset -> {
@@ -233,18 +246,35 @@ private object AndroidRenderEffectBuilder {
                     else RenderEffect.createOffsetEffect(op.dx, op.dy, input)
                 }
                 is PlatformFilterOp.GaussianBlur -> {
-                    if (!op.srgb || op.edgeMode == PlatformFilterEdgeMode.WRAP) return null
+                    if (op.edgeMode == PlatformFilterEdgeMode.WRAP) return null
                     val tile = if (op.edgeMode == PlatformFilterEdgeMode.DUPLICATE) {
                         AndroidShader.TileMode.CLAMP
                     } else {
                         AndroidShader.TileMode.DECAL
                     }
-                    if (op.sigmaX <= 0f && op.sigmaY <= 0f) nonNullEffect(op.input)
-                    else blurEffect(op.sigmaX, op.sigmaY, tile, inputEffect(op.input))
+                    if (op.sigmaX <= 0f && op.sigmaY <= 0f) {
+                        nonNullEffect(op.input)
+                    } else if (op.srgb) {
+                        blurEffect(op.sigmaX, op.sigmaY, tile, inputEffect(op.input))
+                    } else {
+                        val linIn = toLinear(inputEffect(op.input)) ?: return null
+                        val blurred = blurEffect(op.sigmaX, op.sigmaY, tile, linIn)
+                        toSrgb(blurred) ?: return null
+                    }
                 }
                 is PlatformFilterOp.DropShadow -> {
-                    if (!op.srgb) return null
-                    dropShadowEffect(op.dx, op.dy, op.sigmaX, op.sigmaY, op.colorArgb, inputEffect(op.input))
+                    if (op.srgb) {
+                        dropShadowEffect(op.dx, op.dy, op.sigmaX, op.sigmaY, op.colorArgb, inputEffect(op.input))
+                    } else {
+                        val linIn = toLinear(inputEffect(op.input)) ?: return null
+                        val fa = Color.alpha(op.colorArgb)
+                        val linR = (svgSrgbToLinearChannel(Color.red(op.colorArgb) / 255.0) * 255.0).roundToInt().coerceIn(0, 255)
+                        val linG = (svgSrgbToLinearChannel(Color.green(op.colorArgb) / 255.0) * 255.0).roundToInt().coerceIn(0, 255)
+                        val linB = (svgSrgbToLinearChannel(Color.blue(op.colorArgb) / 255.0) * 255.0).roundToInt().coerceIn(0, 255)
+                        val linFlood = Color.argb(fa, linR, linG, linB)
+                        val shadowed = dropShadowEffect(op.dx, op.dy, op.sigmaX, op.sigmaY, linFlood, linIn)
+                        toSrgb(shadowed) ?: return null
+                    }
                 }
                 is PlatformFilterOp.ColorMatrix -> {
                     if (op.srgb) {
@@ -252,22 +282,34 @@ private object AndroidRenderEffectBuilder {
                         val input = inputEffect(op.input)
                         if (input == null) RenderEffect.createColorFilterEffect(cf)
                         else RenderEffect.createColorFilterEffect(cf, input)
-                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    } else if (hasAgsl) {
                         AndroidAgslShaders.linearColorMatrixEffect(op.matrix, inputEffect(op.input)) ?: return null
                     } else {
                         return null
                     }
                 }
+                is PlatformFilterOp.ComponentTransfer -> {
+                    if (op.red == null && op.green == null && op.blue == null && op.alpha == null) {
+                        nonNullEffect(op.input)
+                    } else if (hasAgsl) {
+                        AndroidAgslShaders.componentTransferEffect(op, inputEffect(op.input)) ?: return null
+                    } else {
+                        return null
+                    }
+                }
                 is PlatformFilterOp.Blend -> {
-                    if (!op.srgb) return null
-                    RenderEffect.createBlendModeEffect(
-                        nonNullEffect(op.second),
-                        nonNullEffect(op.first),
-                        AndroidBlendMode.valueOf(op.mode.name),
-                    )
+                    val mode = AndroidBlendMode.valueOf(op.mode.name)
+                    if (op.srgb) {
+                        RenderEffect.createBlendModeEffect(nonNullEffect(op.second), nonNullEffect(op.first), mode)
+                    } else {
+                        val linFirst = toLinear(inputEffect(op.first)) ?: return null
+                        val linSecond = toLinear(inputEffect(op.second)) ?: return null
+                        val blended = RenderEffect.createBlendModeEffect(linSecond, linFirst, mode)
+                        toSrgb(blended) ?: return null
+                    }
                 }
                 is PlatformFilterOp.Composite -> {
-                    if (!op.srgb || op.operator == "arithmetic") return null
+                    if (op.operator == "arithmetic") return null
                     val mode = when (op.operator) {
                         "over" -> AndroidBlendMode.SRC_OVER
                         "in" -> AndroidBlendMode.SRC_IN
@@ -277,17 +319,65 @@ private object AndroidRenderEffectBuilder {
                         "lighter" -> AndroidBlendMode.PLUS
                         else -> return null
                     }
-                    RenderEffect.createBlendModeEffect(nonNullEffect(op.second), nonNullEffect(op.first), mode)
+                    if (op.srgb) {
+                        RenderEffect.createBlendModeEffect(nonNullEffect(op.second), nonNullEffect(op.first), mode)
+                    } else {
+                        val linFirst = toLinear(inputEffect(op.first)) ?: return null
+                        val linSecond = toLinear(inputEffect(op.second)) ?: return null
+                        val composited = RenderEffect.createBlendModeEffect(linSecond, linFirst, mode)
+                        toSrgb(composited) ?: return null
+                    }
                 }
                 is PlatformFilterOp.Merge -> {
-                    if (!op.srgb || op.inputs.isEmpty()) return null
-                    var merged = nonNullEffect(op.inputs[0])
-                    for (i in 1 until op.inputs.size) {
-                        merged = RenderEffect.createBlendModeEffect(merged, nonNullEffect(op.inputs[i]), AndroidBlendMode.SRC_OVER)
+                    if (op.inputs.isEmpty()) return null
+                    if (op.srgb) {
+                        var merged = nonNullEffect(op.inputs[0])
+                        for (i in 1 until op.inputs.size) {
+                            merged = RenderEffect.createBlendModeEffect(merged, nonNullEffect(op.inputs[i]), AndroidBlendMode.SRC_OVER)
+                        }
+                        merged
+                    } else {
+                        var merged = toLinear(inputEffect(op.inputs[0])) ?: return null
+                        for (i in 1 until op.inputs.size) {
+                            val layer = toLinear(inputEffect(op.inputs[i])) ?: return null
+                            merged = RenderEffect.createBlendModeEffect(merged, layer, AndroidBlendMode.SRC_OVER)
+                        }
+                        toSrgb(merged) ?: return null
                     }
-                    merged
                 }
-                is PlatformFilterOp.ComponentTransfer, is PlatformFilterOp.Morphology -> return null
+                is PlatformFilterOp.Morphology -> {
+                    if (op.radiusX <= 0 && op.radiusY <= 0) {
+                        nonNullEffect(op.input)
+                    } else if (hasAgsl && op.radiusX <= ANDROID_MORPHOLOGY_MAX_RADIUS && op.radiusY <= ANDROID_MORPHOLOGY_MAX_RADIUS) {
+                        AndroidAgslShaders.morphologyEffect(op, graph.width, graph.height, inputEffect(op.input)) ?: return null
+                    } else {
+                        return null
+                    }
+                }
+                is PlatformFilterOp.Turbulence -> {
+                    if (!hasAgsl) return null
+                    val shader = AndroidAgslShaders.turbulenceShader(op) ?: return null
+                    proceduralShaders[index] = shader
+                    RenderEffect.createShaderEffect(shader)
+                }
+                is PlatformFilterOp.DisplacementMap -> {
+                    if (!hasAgsl) return null
+                    val mapShader = if (op.map >= 0) proceduralShaders[op.map] else null
+                    if (mapShader == null) return null
+                    AndroidAgslShaders.displacementMapEffect(op, mapShader, inputEffect(op.input)) ?: return null
+                }
+                is PlatformFilterOp.ConvolveMatrix -> {
+                    if (!hasAgsl) return null
+                    AndroidAgslShaders.convolveMatrixEffect(op, inputEffect(op.input)) ?: return null
+                }
+                is PlatformFilterOp.Lighting -> {
+                    if (!hasAgsl) return null
+                    AndroidAgslShaders.lightingEffect(op, inputEffect(op.input)) ?: return null
+                }
+                is PlatformFilterOp.Tile -> {
+                    if (!hasAgsl) return null
+                    AndroidAgslShaders.tileEffect(op, inputEffect(op.input)) ?: return null
+                }
             }
             results[index] = built
         }
@@ -437,50 +527,192 @@ private object AndroidRenderEffectBuilder {
 
 @TargetApi(Build.VERSION_CODES.TIRAMISU)
 private object AndroidAgslShaders {
-    private const val LINEAR_COLOR_MATRIX_AGSL = """
-        uniform shader input;
-        uniform float4 row0;
-        uniform float4 row1;
-        uniform float4 row2;
-        uniform float4 row3;
-        uniform float4 bias;
+    private fun makeLutShader(pixels: IntArray, width: Int, height: Int): AndroidBitmapShader {
+        val bmp = AndroidBitmap.createBitmap(pixels, width, height, AndroidBitmap.Config.ARGB_8888)
+        return AndroidBitmapShader(bmp, AndroidShader.TileMode.CLAMP, AndroidShader.TileMode.CLAMP).apply {
+            filterMode = AndroidBitmapShader.FILTER_MODE_NEAREST
+        }
+    }
 
-        float srgbToLinear(float c) {
-            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
-        }
-        float linearToSrgb(float c) {
-            return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055;
-        }
-        half4 main(float2 coord) {
-            float4 p = float4(input.eval(coord));
-            float a = clamp(p.a, 0.0, 1.0);
-            float3 s = a > 0.0 ? clamp(p.rgb / a, 0.0, 1.0) : float3(0.0);
-            float4 lin = float4(srgbToLinear(s.r), srgbToLinear(s.g), srgbToLinear(s.b), a);
-            float4 outLin = clamp(float4(
-                dot(row0, lin) + bias.r,
-                dot(row1, lin) + bias.g,
-                dot(row2, lin) + bias.b,
-                dot(row3, lin) + bias.a
-            ), 0.0, 1.0);
-            float3 outSrgb = float3(
-                linearToSrgb(outLin.r),
-                linearToSrgb(outLin.g),
-                linearToSrgb(outLin.b)
-            );
-            return half4(outSrgb * outLin.a, outLin.a);
-        }
-    """
+    private fun chain(shader: RuntimeShader, input: RenderEffect?): RenderEffect {
+        val effect = RenderEffect.createRuntimeShaderEffect(shader, "src")
+        return if (input == null) effect else RenderEffect.createChainEffect(effect, input)
+    }
+
+    fun srgbToLinearEffect(input: RenderEffect?): RenderEffect? = try {
+        chain(RuntimeShader(SvgFilterShaders.SRGB_TO_LINEAR), input)
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun linearToSrgbEffect(input: RenderEffect): RenderEffect? = try {
+        chain(RuntimeShader(SvgFilterShaders.LINEAR_TO_SRGB), input)
+    } catch (_: Throwable) {
+        null
+    }
 
     fun linearColorMatrixEffect(matrix: FloatArray, input: RenderEffect?): RenderEffect? = try {
-        val shader = RuntimeShader(LINEAR_COLOR_MATRIX_AGSL).apply {
+        val shader = RuntimeShader(SvgFilterShaders.LINEAR_COLOR_MATRIX).apply {
             setFloatUniform("row0", matrix[0], matrix[1], matrix[2], matrix[3])
             setFloatUniform("row1", matrix[5], matrix[6], matrix[7], matrix[8])
             setFloatUniform("row2", matrix[10], matrix[11], matrix[12], matrix[13])
             setFloatUniform("row3", matrix[15], matrix[16], matrix[17], matrix[18])
             setFloatUniform("bias", matrix[4], matrix[9], matrix[14], matrix[19])
         }
-        val effect = RenderEffect.createRuntimeShaderEffect(shader, "input")
-        if (input == null) effect else RenderEffect.createChainEffect(effect, input)
+        chain(shader, input)
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun componentTransferEffect(op: PlatformFilterOp.ComponentTransfer, input: RenderEffect?): RenderEffect? = try {
+        val lutPixels = buildComponentTransferLutPixels(op.redFunc, op.greenFunc, op.blueFunc, op.alphaFunc)
+        val shader = RuntimeShader(SvgFilterShaders.COMPONENT_TRANSFER_LUT).apply {
+            setInputShader("lut", makeLutShader(lutPixels, PLATFORM_TRANSFER_LUT_SIZE, 4))
+            setFloatUniform("linearSpace", if (op.srgb) 0f else 1f)
+            setFloatUniform("lutMax", (PLATFORM_TRANSFER_LUT_SIZE - 1).toFloat())
+        }
+        chain(shader, input)
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun turbulenceShader(op: PlatformFilterOp.Turbulence): RuntimeShader? = try {
+        val lutPixels = buildSvgNoiseLutPixels(op.seed)
+        RuntimeShader(SvgFilterShaders.TURBULENCE).apply {
+            setInputShader("lut", makeLutShader(lutPixels, 256, 9))
+            setFloatUniform("coordOffset", 0f, 0f)
+            setFloatUniform("coordScale", 1f, 1f)
+            setFloatUniform("noiseScale", op.scaleX, op.scaleY)
+            setFloatUniform("origin", op.originX, op.originY)
+            setFloatUniform("period", op.periodX.toFloat(), op.periodY.toFloat())
+            setFloatUniform("wrap", op.wrapX.toFloat(), op.wrapY.toFloat())
+            setFloatUniform(
+                "flags",
+                op.octaves.toFloat(),
+                if (op.fractal) 1f else 0f,
+                if (op.srgb) 0f else 1f,
+                0f,
+            )
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun displacementMapEffect(
+        op: PlatformFilterOp.DisplacementMap,
+        mapShader: AndroidShader,
+        input: RenderEffect?,
+    ): RenderEffect? = try {
+        val shader = RuntimeShader(SvgFilterShaders.DISPLACEMENT_MAP).apply {
+            setInputShader("map", mapShader)
+            setFloatUniform("dispScale", op.scaleX, op.scaleY)
+            setFloatUniform("flags", op.xChannel.toFloat(), op.yChannel.toFloat(), if (op.srgb) 0f else 1f, 0f)
+        }
+        chain(shader, input)
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun convolveMatrixEffect(op: PlatformFilterOp.ConvolveMatrix, input: RenderEffect?): RenderEffect? = try {
+        val edgeIdx = when (op.edgeMode) {
+            PlatformFilterEdgeMode.NONE -> 0f
+            PlatformFilterEdgeMode.DUPLICATE -> 1f
+            PlatformFilterEdgeMode.WRAP -> 2f
+        }
+        val w = op.weights
+        val shader = RuntimeShader(SvgFilterShaders.CONVOLVE_MATRIX).apply {
+            setFloatUniform(
+                "bounds",
+                op.inputBounds.left.toFloat(),
+                op.inputBounds.top.toFloat(),
+                op.inputBounds.right.toFloat(),
+                op.inputBounds.bottom.toFloat(),
+            )
+            setFloatUniform("params", op.orderX.toFloat(), op.orderY.toFloat(), op.targetX.toFloat(), op.targetY.toFloat())
+            setFloatUniform("stepAndEdge", op.dx, op.dy, edgeIdx, op.bias)
+            setFloatUniform("flags", if (op.preserveAlpha) 1f else 0f, if (op.srgb) 0f else 1f, 1f, 1f)
+            setFloatUniform("row0", w[0], w[1], w[2], w[3])
+            setFloatUniform("row1", w[5], w[6], w[7], w[8])
+            setFloatUniform("row2", w[10], w[11], w[12], w[13])
+            setFloatUniform("row3", w[15], w[16], w[17], w[18])
+            setFloatUniform("row4", w[20], w[21], w[22], w[23])
+            setFloatUniform("col4", w[4], w[9], w[14], w[19])
+            setFloatUniform("w44", w[24])
+        }
+        chain(shader, input)
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun lightingEffect(op: PlatformFilterOp.Lighting, input: RenderEffect?): RenderEffect? = try {
+        val shader = RuntimeShader(SvgFilterShaders.LIGHTING).apply {
+            setFloatUniform(
+                "boundsPx",
+                op.inputBounds.left.toFloat(),
+                op.inputBounds.top.toFloat(),
+                op.inputBounds.right.toFloat(),
+                op.inputBounds.bottom.toFloat(),
+            )
+            setFloatUniform("coordOffset", 0f, 0f)
+            setFloatUniform("coordScale", 1f, 1f)
+            setFloatUniform("invCoordScale", 1f, 1f)
+            setFloatUniform(
+                "modeParams",
+                if (op.specular) 1f else 0f,
+                op.lightType.toFloat(),
+                if (op.srgb) 0f else 1f,
+                op.surfaceScale,
+            )
+            setFloatUniform("lightParams", op.intensity, op.exponent, op.spotCutoff, op.spotExponent)
+            setFloatUniform("lightColor", op.lightColorR, op.lightColorG, op.lightColorB, 1f)
+            setFloatUniform("stepAndSurf", op.dx, op.dy, op.surfaceScaleX, op.surfaceScaleY)
+            setFloatUniform("originAndUnused", op.originX, op.originY, 0f, 0f)
+            setFloatUniform("lightPos", op.lightX, op.lightY, op.lightZ, 0f)
+            setFloatUniform("spotAxis", op.axisX, op.axisY, op.axisZ, 0f)
+        }
+        chain(shader, input)
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun tileEffect(op: PlatformFilterOp.Tile, input: RenderEffect?): RenderEffect? = try {
+        val shader = RuntimeShader(SvgFilterShaders.TILE).apply {
+            setFloatUniform(
+                "tileRect",
+                op.tileRect.left.toFloat(),
+                op.tileRect.top.toFloat(),
+                (op.tileRect.right - op.tileRect.left).toFloat(),
+                (op.tileRect.bottom - op.tileRect.top).toFloat(),
+            )
+        }
+        chain(shader, input)
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun morphologyEffect(
+        op: PlatformFilterOp.Morphology,
+        width: Int,
+        height: Int,
+        input: RenderEffect?,
+    ): RenderEffect? = try {
+        val dilateFlag = if (op.dilate) 1f else 0f
+        var current = input
+        if (op.radiusX > 0) {
+            val hShader = RuntimeShader(SvgFilterShaders.MORPHOLOGY_1D).apply {
+                setFloatUniform("bounds", 0f, 0f, width.toFloat(), height.toFloat())
+                setFloatUniform("params", 1f, 0f, op.radiusX.toFloat(), dilateFlag)
+            }
+            current = chain(hShader, current)
+        }
+        if (op.radiusY > 0) {
+            val vShader = RuntimeShader(SvgFilterShaders.MORPHOLOGY_1D).apply {
+                setFloatUniform("bounds", 0f, 0f, width.toFloat(), height.toFloat())
+                setFloatUniform("params", 0f, 1f, op.radiusY.toFloat(), dilateFlag)
+            }
+            current = chain(vShader, current)
+        }
+        current
     } catch (_: Throwable) {
         null
     }

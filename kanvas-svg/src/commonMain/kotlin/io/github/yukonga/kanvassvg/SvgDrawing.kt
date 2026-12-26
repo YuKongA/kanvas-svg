@@ -210,12 +210,20 @@ internal fun drawSvgToCanvasResult(
     preserveAspectRatioOverride: String? = null,
     targetId: String? = null,
     softwareFiltering: Boolean = false,
+    cache: SvgDisplayListCache? = null,
+    cacheKey: DisplayListCacheKey? = null,
+    canCache: (() -> Boolean)? = null,
 ): SvgResult<List<SvgLinkRegion>> = try {
     if (maxSide <= 0 || rasterSide <= 0 || !renderDpi.isFinite() || renderDpi <= 0f ||
         !targetWidth.isFinite() || !targetHeight.isFinite() || targetWidth <= 0f || targetHeight <= 0f ||
         fragment != null && fragment.length > 65_536
     ) {
         throw SvgLimitException(SvgFailureReason.InvalidOptions, "Invalid SVG draw target or options")
+    }
+    if (cache != null && cacheKey != null) {
+        cache.tryReplay(cacheKey, composeCanvas, targetWidth, targetHeight)?.let { links ->
+            return SvgResult.Success(links)
+        }
     }
     val static = input == SvgInput.Static
     val view = resolveEffectiveView(document, fragment, viewBoxOverride, preserveAspectRatioOverride, targetId)
@@ -239,16 +247,55 @@ internal fun drawSvgToCanvasResult(
             )
         }
         require(width >= 1f && height >= 1f) { "SVG layout size is empty: ${width}x$height" }
-        val canvas = Canvas(composeCanvas, ceil(targetWidth).toInt().coerceAtLeast(1), ceil(targetHeight).toInt().coerceAtLeast(1))
-        val save = canvas.save()
-        try {
-            canvas.clipRect(0f, 0f, targetWidth, targetHeight)
-            canvas.scale(targetWidth / width, targetHeight / height)
-            renderer.drawRoot(canvas, viewport, bitmap = null, linkRegionsInDeviceSpace = true)
-        } finally {
-            canvas.restoreToCount(save)
+        val drawInto: (Canvas) -> Unit = { canvas ->
+            val save = canvas.save()
+            try {
+                canvas.clipRect(0f, 0f, targetWidth, targetHeight)
+                canvas.scale(targetWidth / width, targetHeight / height)
+                renderer.drawRoot(canvas, viewport, bitmap = null, linkRegionsInDeviceSpace = true)
+            } finally {
+                canvas.restoreToCount(save)
+            }
         }
-        SvgResult.Success(renderer.collectedLinkRegions())
+        val recorded = if (cache != null && cacheKey != null) {
+            recordSvgDisplayList(composeCanvas, targetWidth, targetHeight, drawInto)
+        } else null
+        if (recorded != null) {
+            val links = renderer.collectedLinkRegions()
+            val shouldStore = canCache?.invoke() ?: true
+            if (shouldStore) {
+                val entry = CachedDisplayList(cacheKey!!, recorded, links)
+                if (entry.tryAcquire()) {
+                    try {
+                        cache!!.put(entry)
+                        if (!entry.displayList.replay(composeCanvas, targetWidth, targetHeight)) {
+                            // Extremely rare fallback if display list was immediately discarded.
+                            val fallback = Canvas(
+                                composeCanvas,
+                                ceil(targetWidth).toInt().coerceAtLeast(1),
+                                ceil(targetHeight).toInt().coerceAtLeast(1),
+                            )
+                            drawInto(fallback)
+                        }
+                    } finally {
+                        entry.release()
+                    }
+                } else {
+                    recorded.dispose()
+                }
+            } else {
+                try {
+                    recorded.replay(composeCanvas, targetWidth, targetHeight)
+                } finally {
+                    recorded.dispose()
+                }
+            }
+            SvgResult.Success(links)
+        } else {
+            val canvas = Canvas(composeCanvas, ceil(targetWidth).toInt().coerceAtLeast(1), ceil(targetHeight).toInt().coerceAtLeast(1))
+            drawInto(canvas)
+            SvgResult.Success(renderer.collectedLinkRegions())
+        }
     } finally {
         renderer.close()
     }
@@ -2004,6 +2051,7 @@ private class SvgRenderer(
                     val objectUnits = reference["primitiveUnits"] == "objectBoundingBox"
                     val primitiveX = if (objectUnits) bounds.width() else 1f
                     val primitiveY = if (objectUnits) bounds.height() else 1f
+                    val primitiveZ = if (objectUnits) hypot(bounds.width(), bounds.height()) * 0.70710677f else 1f
                     val deviceW = ceil(region.width() * scaleX).toInt()
                     val deviceH = ceil(region.height() * scaleY).toInt()
                     val compiled = if (scaleX.isFinite() && scaleY.isFinite() && scaleX > 0f && scaleY > 0f &&
@@ -2019,6 +2067,9 @@ private class SvgRenderer(
                             originY = (((if (objectUnits) bounds.top else 0f) - region.top) * scaleY).toDouble(),
                             relativeWidth = if (objectUnits) 1f else drawing.viewport.width,
                             relativeHeight = if (objectUnits) 1f else drawing.viewport.height,
+                            surfaceScaleX = scaleX.toDouble(),
+                            surfaceScaleY = scaleY.toDouble(),
+                            zScale = primitiveZ.toDouble(),
                             viewport = drawing.viewport,
                             styleOf = ::definition,
                             colorFor = ::styleColor,
