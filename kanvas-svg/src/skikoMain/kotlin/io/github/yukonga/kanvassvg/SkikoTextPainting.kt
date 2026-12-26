@@ -119,31 +119,52 @@ internal class TextFragment(
             return warp(Point(coordinates[0], coordinates[1]))
         }
         glyph.iterator().use { segments ->
+            var contourStart: Point? = null
+            var current: Point? = null
+            fun appendLine(a: Point, b: Point) {
+                val c = map(Point((2 * a.x + b.x) / 3, (2 * a.y + b.y) / 3))
+                val d = map(Point((a.x + 2 * b.x) / 3, (a.y + 2 * b.y) / 3))
+                val endPoint = map(b)
+                path.cubicTo(c.x, c.y, d.x, d.y, endPoint.x, endPoint.y)
+            }
             while (segments.hasNext()) {
                 val segment = segments.next() ?: continue
                 when (segment.verb) {
-                    PathVerb.MOVE -> map(checkNotNull(segment.p0)).let { p -> path.moveTo(p.x, p.y) }
+                    PathVerb.MOVE -> {
+                        val p0 = checkNotNull(segment.p0)
+                        contourStart = p0
+                        current = p0
+                        map(p0).let { p -> path.moveTo(p.x, p.y) }
+                    }
                     PathVerb.LINE -> {
                         val a = checkNotNull(segment.p0)
                         val b = checkNotNull(segment.p1)
-                        val c = map(Point((2 * a.x + b.x) / 3, (2 * a.y + b.y) / 3))
-                        val d = map(Point((a.x + 2 * b.x) / 3, (a.y + 2 * b.y) / 3))
-                        val endPoint = map(b)
-                        path.cubicTo(c.x, c.y, d.x, d.y, endPoint.x, endPoint.y)
+                        appendLine(a, b)
+                        current = b
                     }
                     PathVerb.QUAD, PathVerb.CONIC -> {
                         val control = map(checkNotNull(segment.p1))
-                        val endPoint = map(checkNotNull(segment.p2))
+                        val end = checkNotNull(segment.p2)
+                        val endPoint = map(end)
                         if (segment.verb == PathVerb.CONIC) path.conicTo(control.x, control.y, endPoint.x, endPoint.y, segment.conicWeight)
                         else path.quadTo(control.x, control.y, endPoint.x, endPoint.y)
+                        current = end
                     }
                     PathVerb.CUBIC -> {
                         val a = map(checkNotNull(segment.p1))
                         val b = map(checkNotNull(segment.p2))
-                        val c = map(checkNotNull(segment.p3))
+                        val end = checkNotNull(segment.p3)
+                        val c = map(end)
                         path.cubicTo(a.x, a.y, b.x, b.y, c.x, c.y)
+                        current = end
                     }
-                    PathVerb.CLOSE -> path.closePath()
+                    PathVerb.CLOSE -> {
+                        val a = current
+                        val b = contourStart
+                        if (a != null && b != null && (a.x != b.x || a.y != b.y)) appendLine(a, b)
+                        path.closePath()
+                        current = b
+                    }
                     PathVerb.DONE -> break
                 }
             }
@@ -270,16 +291,20 @@ internal fun skikoTextDecorations(
     if (value == null || value == "none") return parent
     val lines = value.split(' ')
     val height = metrics.descent - metrics.ascent
-    val thickness = metrics.underlineThickness ?: height / 16f
+    val fontSize = svgLength(style["font-size"], 16f, 16f)
+    val defaultThickness = metrics.underlineThickness ?: height / 16f
+    val thickness = svgTextDecorationThickness(style, fontSize, defaultThickness)
+    val strikeThickness = svgTextDecorationThickness(style, fontSize, metrics.strikeoutThickness ?: defaultThickness)
+    val underlineTop = svgTextUnderlinePosition(style, fontSize, metrics.underlinePosition ?: defaultThickness)
     val underline = if ("underline" in lines) {
-        TextDecoration(style, SvgTextDecorationLine.Underline, metrics.underlinePosition ?: thickness, thickness, baseline)
+        TextDecoration(style, SvgTextDecorationLine.Underline, underlineTop, thickness, baseline)
     } else parent?.underline
     val overline = if ("overline" in lines) {
         TextDecoration(style, SvgTextDecorationLine.Overline, metrics.ascent, thickness, baseline)
     } else parent?.overline
     val strike = if ("line-through" in lines) {
         TextDecoration(style, SvgTextDecorationLine.StrikeThrough, metrics.strikeoutPosition ?: -height / 3f,
-            metrics.strikeoutThickness ?: thickness, baseline)
+            strikeThickness, baseline)
     } else parent?.strike
     return TextDecorations(underline, overline, strike)
 }
@@ -295,10 +320,12 @@ private class DecorationPath(private val decoration: TextDecoration, private val
         val start = x + left
         if (rotated) {
             val shape = Path()
-            val top = decoration.top + decoration.baseline - baseline
-            decoration.append(shape, left / scale, top, right / scale, decoration.patternOffset(start, y), scale)
-            shape.native.use {
-                if (!it.isEmpty) path().addPath(shape, Matrix(transform))
+            try {
+                val top = decoration.top + decoration.baseline - baseline
+                decoration.append(shape, left / scale, top, right / scale, decoration.patternOffset(start, y), scale)
+                if (!shape.isEmpty) path().addPath(shape, Matrix(transform))
+            } finally {
+                shape.native.close()
             }
         } else {
             val top = y + decoration.baseline + decoration.top

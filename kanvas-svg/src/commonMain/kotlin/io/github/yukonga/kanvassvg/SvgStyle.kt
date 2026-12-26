@@ -26,8 +26,9 @@ private val initialStyles = mapOf(
     "fill-opacity" to "1", "fill-rule" to "nonzero", "filter" to "none", "flood-color" to "black",
     "flood-opacity" to "1", "font-family" to "sans-serif", "font-feature-settings" to "normal",
     "font-kerning" to "auto", "font-size" to "16", "font-size-adjust" to "none",
-    "font-stretch" to "normal", "font-style" to "normal", "font-variant" to "normal", "font-variant-ligatures" to "normal",
-    "font-variant-numeric" to "normal", "font-variation-settings" to "normal", "font-weight" to "400",
+    "font-stretch" to "normal", "font-style" to "normal", "font-variant" to "normal", "font-variant-caps" to "normal",
+    "font-variant-ligatures" to "normal", "font-variant-numeric" to "normal", "font-variation-settings" to "normal",
+    "font-weight" to "400",
     "glyph-orientation-horizontal" to "0deg", "glyph-orientation-vertical" to "auto", "image-rendering" to "auto",
     "isolation" to "auto", "kerning" to "auto", "letter-spacing" to "normal", "lighting-color" to "white",
     "line-height" to "normal", "line-increment" to "auto", "text-align" to "start", "display-align" to "auto",
@@ -43,7 +44,8 @@ private val initialStyles = mapOf(
     "stroke" to "none", "stroke-dasharray" to "none", "stroke-dashoffset" to "0", "stroke-linecap" to "butt",
     "stroke-linejoin" to "miter", "stroke-miterlimit" to "4", "stroke-opacity" to "1", "stroke-width" to "1",
     "text-anchor" to "start", "text-decoration" to "none", "text-decoration-style" to "solid",
-    "text-decoration-color" to "currentcolor", "text-rendering" to "auto",
+    "text-decoration-color" to "currentcolor", "text-decoration-thickness" to "auto", "text-underline-offset" to "auto",
+    "text-rendering" to "auto", "text-transform" to "none", "tab-size" to "8",
     "translate" to "none", "rotate" to "none", "scale" to "none", "transform" to "none",
     "text-indent" to "0", "text-overflow" to null,
     "transform-box" to "view-box", "transform-origin" to null, "unicode-bidi" to "normal",
@@ -66,7 +68,7 @@ private val nonInheritedStyles = setOf(
     "mask-image", "mask-mode", "mask-composite", "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip",
     "overflow", "solid-color", "solid-opacity", "stop-color", "stop-opacity", "text-decoration",
     "translate", "rotate", "scale", "transform",
-    "text-decoration-style", "text-decoration-color",
+    "text-decoration-style", "text-decoration-color", "text-decoration-thickness",
     "inline-size",
     "path-length",
     "text-overflow",
@@ -94,6 +96,9 @@ internal class SvgStyle internal constructor(
     operator fun get(property: String): String? = values[property]
         ?: (if (property in nonInheritedStyles) null else parent?.get(property))
         ?: initialStyles[property]
+
+    fun hasDeclared(property: String): Boolean = values[property] != null ||
+        (property !in nonInheritedStyles && parent?.hasDeclared(property) == true)
 
     fun declaredTransform(): String? = values["transform"]
 
@@ -603,7 +608,9 @@ internal class SvgStyles(
                 // CSS Transforms 2 individual properties (translate/rotate/scale) are CSS-only and collide with SVG attributes.
                 if (property in initialStyles && property !in xhtmlInitialStyles && property !in cssObjectStyles &&
                     property !in cssFontSettingProperties && property !in cssOnlyTransformProperties &&
-                    property != "text-decoration-style" && property != "text-decoration-color"
+                    property != "text-decoration-style" && property != "text-decoration-color" &&
+                    property != "text-decoration-thickness" && property != "text-underline-offset" && property != "font-variant-caps" &&
+                    property != "text-transform" && property != "tab-size"
                 ) {
                     for (declaration in styleDeclarations(property, value, presentation = true)) apply(declaration, PRESENTATION_STYLE, 1)
                 }
@@ -694,7 +701,8 @@ internal class SvgStyles(
                     "font-style", "font-variant", "font-stretch", "font-kerning", "text-anchor", "text-decoration", "dominant-baseline",
                     "text-decoration-style", "alignment-baseline", "baseline-shift", "paint-order", "vector-effect", "mask-type", "direction", "unicode-bidi",
                     "line-break", "overflow-wrap", "word-break", "writing-mode", "text-orientation", "enable-background",
-                    "text-overflow", "white-space-collapse", "text-wrap-mode", "line-increment", "text-align", "display-align" -> value.lowercase()
+                    "text-overflow", "white-space-collapse", "text-wrap-mode", "line-increment", "text-align", "display-align",
+                    "text-transform", "font-variant-caps" -> value.lowercase()
                     else -> value
                 }
             }
@@ -1904,7 +1912,9 @@ private fun customPropertyRollback(cascade: StyleCascade, winner: CascadedValue)
 
 
 // The style map stores the line longhand under its historical internal key.
-private val decorationProperties = listOf("text-decoration", "text-decoration-style", "text-decoration-color")
+private val decorationProperties = listOf(
+    "text-decoration", "text-decoration-style", "text-decoration-color", "text-decoration-thickness",
+)
 private val decorationLines = setOf("underline", "overline", "line-through", "blink")
 
 private fun validDecorationLines(lines: List<String>): Boolean = lines == listOf("none") ||
@@ -1917,6 +1927,7 @@ private fun textDecorationDeclarations(value: String, important: Boolean): List<
     var lineGroupEnded = false
     var lineStyle: String? = null
     var color: String? = null
+    var thickness: String? = null
     while (!cursor.ended) {
         val token = cursor.until(" \t\r\n\u000c")
         val keyword = token.lowercase()
@@ -1930,6 +1941,10 @@ private fun textDecorationDeclarations(value: String, important: Boolean): List<
                 lineStyle = keyword
                 lineGroupEnded = lines.isNotEmpty()
             }
+            thickness == null && validStyleValue("text-decoration-thickness", token) -> {
+                thickness = token
+                lineGroupEnded = lines.isNotEmpty()
+            }
             color == null && svgColor(token) != null -> {
                 color = token
                 lineGroupEnded = lines.isNotEmpty()
@@ -1938,25 +1953,31 @@ private fun textDecorationDeclarations(value: String, important: Boolean): List<
         }
         cursor.skipSpace()
     }
-    if (lines.isEmpty() && lineStyle == null && color == null) return null
+    if (lines.isEmpty() && lineStyle == null && color == null && thickness == null) return null
     return listOf(
         Declaration("text-decoration", if (lines.isEmpty()) "none" else lines.joinToString(" "), important),
         Declaration("text-decoration-style", lineStyle ?: "solid", important),
         Declaration("text-decoration-color", color ?: "currentcolor", important),
+        Declaration("text-decoration-thickness", thickness ?: "auto", important),
     )
 }
 
 private val fontShorthandProperties = listOf(
-    "font-style", "font-variant", "font-weight", "font-stretch", "font-size", "line-height", "font-family",
+    "font-style", "font-variant", "font-variant-caps", "font-weight", "font-stretch", "font-size", "line-height", "font-family",
     "font-size-adjust", "font-kerning",
 ) + cssFontSettingProperties
-private val fontVariantProperties = listOf("font-variant", "font-variant-ligatures", "font-variant-numeric")
+private val fontVariantProperties = listOf("font-variant", "font-variant-caps", "font-variant-ligatures", "font-variant-numeric")
 
 private fun fontVariantDeclarations(value: String, important: Boolean): List<Declaration> {
     cssWideKeyword(value)?.let { keyword -> return fontVariantProperties.map { Declaration(it, keyword, important) } }
     val legacy = Declaration("font-variant", value, important)
-    val (ligatures, numeric) = svgFontVariantComponents(value) ?: return listOf(legacy)
-    return listOf(legacy, Declaration("font-variant-ligatures", ligatures, important), Declaration("font-variant-numeric", numeric, important))
+    val components = svgFontVariantComponents(value) ?: return listOf(legacy)
+    return listOf(
+        legacy,
+        Declaration("font-variant-caps", components.caps, important),
+        Declaration("font-variant-ligatures", components.ligatures, important),
+        Declaration("font-variant-numeric", components.numeric, important),
+    )
 }
 
 private fun nextFontToken(source: String, start: Int): Pair<String, Int>? {
@@ -2004,7 +2025,10 @@ private fun fontDeclarations(value: String, important: Boolean): List<Declaratio
         val property = when {
             word == "normal" -> continue
             word == "italic" || word == "oblique" -> "font-style"
-            word == "small-caps" -> "font-variant"
+            word == "small-caps" -> {
+                if (values.put("font-variant-caps", word) != null) return null
+                "font-variant"
+            }
             validStyleValue("font-weight", word) -> "font-weight"
             word in fontStretchKeywords -> "font-stretch"
             else -> return null
@@ -2199,6 +2223,12 @@ private fun validStyleValue(property: String, value: String, substituted: Boolea
         in opacityProperties -> cssFraction(value) != null
         in colorProperties, "text-decoration-color" -> svgColor(value) != null
         "text-decoration-style" -> svgTextDecorationStyle(keyword) != null
+        "text-decoration-thickness" -> keyword == "auto" || keyword == "from-font" ||
+            validGeometryLength(value, nonNegative = true, cssUnits = true)
+        "text-underline-offset" -> keyword == "auto" || validGeometryLength(value, nonNegative = false, cssUnits = true)
+        "text-transform" -> keyword == "none" || keyword == "uppercase" || keyword == "lowercase" || keyword == "capitalize"
+        "tab-size" -> cssNumericValue(value)?.let { it >= 0.0 && it.toFloat().isFinite() } == true ||
+            ('%' !in value && validGeometryLength(value, nonNegative = true, cssUnits = true))
         "viewport-fill" -> keyword == "none" || svgColor(value) != null
         "fill", "stroke" -> keyword == "none" || keyword == "context-fill" || keyword == "context-stroke" ||
             (value.startsWith("url(", ignoreCase = true) && validSvgPaintUrl(value)) || svgColor(value) != null

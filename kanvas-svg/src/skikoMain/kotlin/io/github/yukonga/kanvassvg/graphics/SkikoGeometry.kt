@@ -121,7 +121,7 @@ internal actual class Path(native: SkPath?) {
 
     actual enum class Direction { CW }
     actual enum class FillType { WINDING, EVEN_ODD }
-    actual enum class Op { INTERSECT, UNION }
+    actual enum class Op { INTERSECT, UNION, DIFFERENCE }
 }
 
 private val Path.Direction.skia: PathDirection get() = when (this) {

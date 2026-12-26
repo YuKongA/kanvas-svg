@@ -1,0 +1,131 @@
+package io.github.yukonga.kanvassvg
+
+import androidx.compose.ui.graphics.PixelMap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class SvgTextAndForeignObjectSpecTest {
+    @Test
+    fun inlineSizeHonorsExplicitTextAlignCenterAndEnd() = svgRasterTest {
+        val pixels = render("""
+            <defs>
+                <font horiz-adv-x="500"><font-face font-family="Mono" units-per-em="1000"/>
+                    <glyph unicode="A" d="M0 0 H500 V800 H0 Z"/>
+                </font>
+            </defs>
+            <text x="0" y="10" font-family="Mono" font-size="10" fill="red"
+                  style="inline-size: 40px; text-align: end">A</text>
+            <text x="0" y="22" font-family="Mono" font-size="10" fill="lime"
+                  style="inline-size: 40px; text-align: center">A</text>
+        """, width = 44, height = 28)
+        // "A" advance is 5px inside a 40px wrapping box starting at x=0:
+        // end -> [35, 40), center -> [17.5, 22.5)
+        assertEquals(0, pixels[4, 6].toArgb(), "end-aligned line leaves start empty")
+        assertEquals(0xffff0000.toInt(), pixels[37, 6].toArgb(), "end-aligned line renders at right edge")
+        assertEquals(0, pixels[4, 18].toArgb(), "center-aligned line leaves start empty")
+        assertEquals(0xff00ff00.toInt(), pixels[20, 18].toArgb(), "center-aligned line renders at middle")
+    }
+
+    @Test
+    fun textTransformTabSizeAndDecorationThicknessAndOffsetApply() = svgRasterTest {
+        val pixels = render("""
+            <defs>
+                <font horiz-adv-x="500"><font-face font-family="BoxFont" units-per-em="1000"/>
+                    <glyph unicode="a" d="M0 0 H500 V300 H0 Z"/>
+                    <glyph unicode="A" d="M0 0 H500 V800 H0 Z"/>
+                    <glyph unicode=" " horiz-adv-x="250"/>
+                </font>
+            </defs>
+            <text x="2" y="12" font-family="BoxFont" font-size="10" fill="red"
+                  style="text-transform: uppercase">a</text>
+            <text x="2" y="26" font-family="BoxFont" font-size="10" fill="blue"
+                  style="white-space: pre; tab-size: 4">&#9;A</text>
+            <text x="2" y="34" font-family="BoxFont" font-size="10" fill="lime"
+                  style="text-decoration: underline; text-decoration-thickness: 4px; text-underline-offset: 2px">A</text>
+        """, width = 40, height = 44)
+        // Uppercase 'A' reaches y = 12 - 8 = 4, whereas lowercase 'a' only reaches y = 12 - 3 = 9.
+        assertEquals(0xffff0000.toInt(), pixels[4, 6].toArgb(), "text-transform: uppercase draws tall A")
+        // tab-size: 4 -> 4 spaces * 2.5px = 10px, so A starts at x = 12..17
+        assertEquals(0, pixels[6, 22].toArgb(), "tab expands past single space")
+        assertEquals(0xff0000ff.toInt(), pixels[14, 22].toArgb(), "glyph after 4-space tab")
+        // Thick 4px underline shifted down by 2px covers multiple rows below y=34
+        val underlineRows = (35..43).count { y -> pixels[4, y].toArgb() == 0xff00ff00.toInt() }
+        assertTrue(underlineRows >= 3, "expected 4px thick underline, got $underlineRows rows")
+    }
+
+    @Test
+    fun nestedTextPathIsIgnoredPerSvg2() = svgRasterTest {
+        val pixels = render("""
+            <defs>
+                <path id="p1" d="M0 10 H40"/>
+                <path id="p2" d="M0 24 H40"/>
+                <font horiz-adv-x="500"><font-face font-family="Mono" units-per-em="1000"/>
+                    <glyph unicode="X" d="M0 0 H500 V800 H0 Z"/>
+                </font>
+            </defs>
+            <text font-family="Mono" font-size="10" fill="red">
+                <textPath href="#p1">X<textPath href="#p2">X</textPath></textPath>
+            </text>
+        """, width = 40, height = 30)
+        assertEquals(0xffff0000.toInt(), pixels[2, 6].toArgb(), "outer textPath renders")
+        assertEquals(0, pixels[2, 20].toArgb(), "nested textPath must not render")
+    }
+
+    @Test
+    fun foreignObjectFlexShorthandBorderRadiusBoxShadowAndOutlineRender() = svgRasterTest {
+        val pixels = render("""
+            <foreignObject width="64" height="48">
+                <div xmlns="http://www.w3.org/1999/xhtml" style="display: flex; width: 64px; height: 16px;">
+                    <div style="flex: 1; background: red; height: 16px;"></div>
+                    <div style="flex: 0 0 16px; background: lime; height: 16px;"></div>
+                </div>
+                <div xmlns="http://www.w3.org/1999/xhtml"
+                     style="margin: 8px 0 0 8px; width: 20px; height: 16px; background: blue;
+                            border-radius: 6px; box-shadow: 12px 0 0 0 #ff0000; outline: 2px solid #00ff00; outline-offset: 4px;"></div>
+            </foreignObject>
+        """, width = 64, height = 48)
+        // Flex: second item is 16px wide [48..64), first item flex:1 takes [0..48)
+        assertEquals(0xffff0000.toInt(), pixels[24, 8].toArgb(), "flex: 1 fills 48px")
+        assertEquals(0xff00ff00.toInt(), pixels[56, 8].toArgb(), "flex: 0 0 16px occupies right 16px")
+        // Second box sits at [8..28, 24..40] with 6px border-radius and 4px outline offset (clear gap at r in 6..10):
+        // Center (18, 32) is blue; (8, 24) has pixel center (8.5, 24.5) at r=7.78 well inside the transparent gap.
+        assertEquals(0xff0000ff.toInt(), pixels[18, 32].toArgb(), "rounded box interior is blue")
+        assertEquals(0, pixels[8, 24].toArgb(), "rounded corner gap is transparent")
+        // Outer outline sits 4..6px outside box: top edge at y=19, x=18 is lime
+        assertEquals(0xff00ff00.toInt(), pixels[18, 19].toArgb(), "outline renders outside border-box")
+        // Unblurred red box-shadow shifted +12px right: covers x=34, y=32
+        assertEquals(0xffff0000.toInt(), pixels[34, 32].toArgb(), "box-shadow renders shifted right")
+    }
+
+    @Test
+    fun foreignObjectRelativeZIndexAbsoluteVerticalCenterAndTransformContainingBlockWork() = svgRasterTest {
+        val pixels = render("""
+            <foreignObject width="68" height="32">
+                <div xmlns="http://www.w3.org/1999/xhtml" style="position: relative; width: 20px; height: 20px;">
+                    <div style="position: relative; z-index: 2; width: 10px; height: 10px; background: lime;"></div>
+                    <div style="position: absolute; top: 0; left: 0; z-index: 1; width: 10px; height: 10px; background: red;"></div>
+                </div>
+                <div xmlns="http://www.w3.org/1999/xhtml" style="margin-left: 24px; margin-top: -20px; width: 20px; height: 20px; transform: translateX(0px);">
+                    <div style="position: absolute; top: 0; bottom: 0; left: 0; right: 0; margin: auto; width: 8px; height: 8px; background: blue;"></div>
+                </div>
+                <div xmlns="http://www.w3.org/1999/xhtml" style="margin-left: 48px; margin-top: -20px; width: 16px; height: 16px; transform: rotate(90deg); background: lime;"></div>
+            </foreignObject>
+        """, width = 68, height = 32)
+        // Relative z-index:2 (lime) paints over absolute z-index:1 (red) at (5, 5)
+        assertEquals(0xff00ff00.toInt(), pixels[5, 5].toArgb(), "relative z-index:2 paints in front of z-index:1")
+        // Static box with transform establishes containing block for absolute child centered in [24..44, 0..20] -> [30..38, 6..14]
+        assertEquals(0xff0000ff.toInt(), pixels[34, 10].toArgb(), "margin: auto centers inside static transformed box")
+        assertEquals(0, pixels[26, 2].toArgb(), "outside centered box is transparent")
+        // Default transform-box: border-box rotates 16x16 square in place around its own center (56, 8)
+        assertEquals(0xff00ff00.toInt(), pixels[56, 8].toArgb(), "XHTML transform-box defaults to border-box")
+    }
+
+    private fun render(body: String, width: Int, height: Int): PixelMap = requireNotNull(renderSvgImage(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='$width' height='$height'>$body</svg>".encodeToByteArray(),
+        SvgParseOptions { maxBytes = 8192 },
+        SvgRenderOptions { maxLayoutSide = maxOf(width, height); maxRasterSide = maxOf(width, height) },
+    )).bitmap.toPixelMap()
+}

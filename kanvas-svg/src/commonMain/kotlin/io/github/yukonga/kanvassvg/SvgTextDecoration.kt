@@ -16,6 +16,20 @@ internal fun svgTextDecorationStyle(value: String?): SvgTextDecorationStyle? = w
     else -> null
 }
 
+internal fun svgTextDecorationThickness(style: SvgStyle, fontSize: Float, defaultThickness: Float): Float {
+    val raw = style["text-decoration-thickness"]?.trim()?.lowercase() ?: return defaultThickness
+    return when (raw) {
+        "auto", "from-font" -> defaultThickness
+        else -> svgLength(raw, fontSize, defaultThickness, fontSize).coerceAtLeast(0f)
+    }
+}
+
+internal fun svgTextUnderlinePosition(style: SvgStyle, fontSize: Float, defaultPosition: Float): Float {
+    val raw = style["text-underline-offset"]?.trim()?.lowercase() ?: return defaultPosition
+    if (raw == "auto") return defaultPosition
+    return defaultPosition + svgLength(raw, fontSize, 0f, fontSize)
+}
+
 internal enum class SvgTextDecorationLine(val doubleOffset: Int) { Underline(0), Overline(-2), StrikeThrough(-1) }
 
 internal class TextDecoration(

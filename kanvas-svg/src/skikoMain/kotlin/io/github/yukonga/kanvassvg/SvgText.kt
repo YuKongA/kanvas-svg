@@ -206,6 +206,7 @@ private class SkikoTextLayout(
             TextAdjustment(textLength, node["lengthAdjust"] == "spacingAndGlyphs", parent?.adjustment)
         }
         val onPath = if (node.name == "textPath") {
+            if (parent?.onPath != null) return
             val curve = curves.resolve(node) ?: return
             if (curve.length <= 0f) return
             val offset = svgTextPathOffset(node["startOffset"], curve.length, curve.declaredLength, font.size, viewport)
@@ -319,11 +320,13 @@ private class SkikoTextLayout(
         return height * 0.5f + (center - scope.baseline) * lineAdvanceSign
     }
 
-    private fun collectText(value: String, scope: TextScope, ignoreIndentation: Boolean = true) {
-        require(value.length <= MAX_TEXT_SOURCE_UNITS - sourceUnits) { "SVG text source exceeds its limit" }
-        sourceUnits += value.length
+    private fun collectText(rawValue: String, scope: TextScope, ignoreIndentation: Boolean = true) {
+        require(rawValue.length <= MAX_TEXT_SOURCE_UNITS - sourceUnits) { "SVG text source exceeds its limit" }
+        sourceUnits += rawValue.length
         val hasCssCollapse = scope.style.hasWhiteSpaceCollapseDeclaration()
-        if (ignoreIndentation && !scope.preserveSpace && !hasCssCollapse && isSvgTextIndentation(value)) return
+        if (ignoreIndentation && !scope.preserveSpace && !hasCssCollapse && isSvgTextIndentation(rawValue)) return
+        val afterBoundary = text.isEmpty() || !text.last().isLetterOrDigit() || pendingSpace != null || pendingLineAdvance != null
+        val value = svgTextTransform(rawValue, scope.style, afterBoundary)
         val discard = scope.style["white-space-collapse"] == "discard"
         val preserveBreaks = scope.onPath == null && scope.style.preservesTextBreaks()
         var index = 0
@@ -340,8 +343,13 @@ private class SkikoTextLayout(
                     if (!pendingSegmentBreak) pendingSpace = scope
                     pendingSegmentBreak = true
                 }
-                ' ', '\t' -> if (discard) Unit else if (scope.preserveSpace) {
+                ' ' -> if (discard) Unit else if (scope.preserveSpace) {
                     appendSpace(scope)
+                } else if (pendingLineAdvance == null && text.isNotEmpty() && pendingSpace == null && text.last() != ' ') {
+                    pendingSpace = scope
+                }
+                '\t' -> if (discard) Unit else if (scope.preserveSpace) {
+                    repeat(svgTabSpaceCount(scope.style)) { appendSpace(scope) }
                 } else if (pendingLineAdvance == null && text.isNotEmpty() && pendingSpace == null && text.last() != ' ') {
                     pendingSpace = scope
                 }
@@ -798,7 +806,7 @@ private class SkikoTextLayout(
             if (area != null) {
                 if (width > area.width) continue
                 x = area.lineLeft(width)
-            } else x += svgTextAnchorOffset(textAnchor, width, rtl, chunk.indent)
+            } else x += svgInlineLineOffset(if (onPath == null) wrapWidth else null, width, textAnchor, flow.style, rtl, chunk.indent)
             val paragraphRtl = chunk.paragraphRtl ?: baseRtl
             val visual = chunk.visualPieces(pieces, paragraphRtl)
             val hanging = if (paragraphRtl && chunk.alignmentEnd < chunk.after) {

@@ -6,6 +6,11 @@ private val paddingProperties = sides.map { "padding-$it" }
 private val borderWidthProperties = sides.map { "border-$it-width" }
 private val borderStyleProperties = sides.map { "border-$it-style" }
 private val borderColorProperties = sides.map { "border-$it-color" }
+private val borderRadiusProperties = listOf(
+    "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius",
+)
+private val outlineProperties = listOf("outline-width", "outline-style", "outline-color")
+private val flexProperties = listOf("flex-grow", "flex-shrink", "flex-basis")
 private val backgroundProperties = listOf("background-color", "background-image", "background-position", "background-size",
     "background-repeat", "background-origin", "background-clip")
 private val xhtmlBackgroundLayerProperties = setOf("mask-image", "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip")
@@ -44,6 +49,13 @@ internal val xhtmlInitialStyles = buildMap {
     put("flex-wrap", "nowrap")
     put("flex-grow", "0")
     put("flex-shrink", "1")
+    put("flex-basis", "auto")
+    put("box-shadow", "none")
+    put("outline-width", "medium")
+    put("outline-style", "none")
+    put("outline-color", "currentColor")
+    put("outline-offset", "0")
+    for (property in borderRadiusProperties) put(property, "0")
     put("justify-content", "normal")
     put("align-content", "normal")
     put("align-items", "normal")
@@ -79,7 +91,10 @@ internal val xhtmlShorthands = mapOf(
     "padding" to paddingProperties,
     "inset" to sides,
     "gap" to gapProperties,
+    "flex" to flexProperties,
     "flex-flow" to flexFlowProperties,
+    "border-radius" to borderRadiusProperties,
+    "outline" to outlineProperties,
     "grid-template" to gridTemplateProperties,
     "grid" to gridTemplateProperties + gridAutoProperties,
     "grid-row" to gridRowProperties,
@@ -192,6 +207,13 @@ internal fun validXhtmlStyleValue(property: String, value: String): Boolean {
         "flex-direction" -> keyword in flexDirections
         "flex-wrap" -> keyword in flexWrapping
         "flex-grow", "flex-shrink" -> cssNumericValue(value)?.let { it >= 0.0 && it.toFloat().isFinite() } == true
+        "flex-basis" -> keyword == "auto" || keyword == "content" || validGeometryLength(value, nonNegative = true, cssUnits = true)
+        in borderRadiusProperties -> validBorderRadiusCorner(value)
+        "box-shadow" -> keyword == "none" || xhtmlBoxShadows(value) != null
+        "outline-style" -> xhtmlBorderStyle(keyword)?.let { it != XhtmlBorderStyle.Hidden } == true
+        "outline-width" -> isXhtmlBorderWidth(value)
+        "outline-color" -> keyword == "invert" || isXhtmlColor(value)
+        "outline-offset" -> !value.endsWith('%') && validGeometryLength(value, nonNegative = false, cssUnits = true)
         "justify-content" -> keyword in flexPositions || keyword in flexDistributions || keyword == "left" || keyword == "right"
         "align-content" -> keyword in flexPositions || keyword in flexDistributions
         "align-items" -> keyword in gridAlignPositions
@@ -273,6 +295,24 @@ internal fun expandXhtmlShorthand(name: String, value: String): List<Pair<String
         if (tokens.size > 2 || tokens.any { !validXhtmlStyleValue("row-gap", it) }) return null
         return listOf("row-gap" to tokens[0], "column-gap" to (tokens.getOrNull(1) ?: tokens[0]))
     }
+    if (name == "flex") return expandFlexShorthand(tokens)
+    if (name == "border-radius") return expandBorderRadiusShorthand(value)
+    if (name == "outline") {
+        var width: String? = null
+        var style: String? = null
+        var color: String? = null
+        for (token in tokens) when {
+            width == null && isXhtmlBorderWidth(token) -> width = token
+            style == null && validXhtmlStyleValue("outline-style", token) -> style = token
+            color == null && validXhtmlStyleValue("outline-color", token) -> color = token
+            else -> return null
+        }
+        return listOf(
+            "outline-width" to (width ?: "medium"),
+            "outline-style" to (style ?: "none"),
+            "outline-color" to (color ?: "currentColor"),
+        )
+    }
     if (name == "flex-flow") {
         var direction: String? = null
         var wrap: String? = null
@@ -307,6 +347,119 @@ internal fun expandXhtmlShorthand(name: String, value: String): List<Pair<String
         properties[1] to (tokens.getOrNull(1) ?: tokens[0]),
         properties[2] to (tokens.getOrNull(2) ?: tokens[0]),
         properties[3] to (tokens.getOrNull(3) ?: tokens.getOrNull(1) ?: tokens[0]),
+    )
+}
+
+internal data class XhtmlBoxShadow(
+    val inset: Boolean,
+    val offsetX: String,
+    val offsetY: String,
+    val blur: String?,
+    val spread: String?,
+    val color: String?,
+)
+
+internal fun xhtmlBoxShadows(value: String): List<XhtmlBoxShadow>? {
+    if (value.trim().equals("none", ignoreCase = true)) return emptyList()
+    val layers = maskList(value) ?: return null
+    val result = ArrayList<XhtmlBoxShadow>(layers.size)
+    for (layer in layers) {
+        val tokens = maskTokens(layer)
+        if (tokens.isEmpty()) return null
+        var inset = false
+        var color: String? = null
+        val lengths = ArrayList<String>(4)
+        var lengthBlockEnded = false
+        for (token in tokens) {
+            when {
+                token.equals("inset", ignoreCase = true) -> {
+                    if (inset) return null
+                    if (lengths.isNotEmpty()) lengthBlockEnded = true
+                    inset = true
+                }
+                '%' !in token && validGeometryLength(token, nonNegative = lengths.size == 2, cssUnits = true) -> {
+                    if (lengthBlockEnded || lengths.size >= 4) return null
+                    lengths.add(token)
+                }
+                color == null && isXhtmlColor(token) -> {
+                    if (lengths.isNotEmpty()) lengthBlockEnded = true
+                    color = token
+                }
+                else -> return null
+            }
+        }
+        if (lengths.size < 2) return null
+        result.add(XhtmlBoxShadow(inset, lengths[0], lengths[1], lengths.getOrNull(2), lengths.getOrNull(3), color))
+    }
+    return result
+}
+
+private fun validBorderRadiusCorner(value: String): Boolean {
+    val tokens = maskTokens(value)
+    return tokens.size in 1..2 && tokens.all { validGeometryLength(it, nonNegative = true, cssUnits = true) }
+}
+
+private fun expandBorderRadiusShorthand(value: String): List<Pair<String, String>>? {
+    val parts = gridSlashParts(value)
+    if (parts.size > 2) return null
+    fun expand4(raw: String): List<String>? {
+        val tokens = maskTokens(raw)
+        if (tokens.size !in 1..4 || tokens.any { !validGeometryLength(it, nonNegative = true, cssUnits = true) }) return null
+        val a = tokens[0]
+        val b = tokens.getOrNull(1) ?: a
+        val c = tokens.getOrNull(2) ?: a
+        val d = tokens.getOrNull(3) ?: b
+        return listOf(a, b, c, d)
+    }
+    val horizontal = expand4(parts[0]) ?: return null
+    val vertical = if (parts.size == 2) expand4(parts[1]) ?: return null else null
+    return borderRadiusProperties.mapIndexed { index, property ->
+        property to if (vertical == null) horizontal[index] else "${horizontal[index]} ${vertical[index]}"
+    }
+}
+
+private fun expandFlexShorthand(tokens: List<String>): List<Pair<String, String>>? {
+    if (tokens.size == 1) {
+        val word = tokens[0].lowercase()
+        return when {
+            word == "none" -> listOf("flex-grow" to "0", "flex-shrink" to "0", "flex-basis" to "auto")
+            word == "auto" -> listOf("flex-grow" to "1", "flex-shrink" to "1", "flex-basis" to "auto")
+            word == "initial" -> listOf("flex-grow" to "0", "flex-shrink" to "1", "flex-basis" to "auto")
+            cssNumericValue(word)?.let { it >= 0.0 && it.toFloat().isFinite() } == true ->
+                listOf("flex-grow" to tokens[0], "flex-shrink" to "1", "flex-basis" to "0%")
+            validXhtmlStyleValue("flex-basis", tokens[0]) ->
+                listOf("flex-grow" to "1", "flex-shrink" to "1", "flex-basis" to tokens[0])
+            else -> null
+        }
+    }
+    if (tokens.size !in 2..3) return null
+    var grow: String? = null
+    var shrink: String? = null
+    var basis: String? = null
+    var prevWasGrow = false
+    for (token in tokens) {
+        val num = cssNumericValue(token)?.takeIf { it >= 0.0 && it.toFloat().isFinite() }
+        when {
+            num != null && grow == null -> {
+                grow = token
+                prevWasGrow = true
+            }
+            num != null && prevWasGrow && shrink == null -> {
+                shrink = token
+                prevWasGrow = false
+            }
+            basis == null && validXhtmlStyleValue("flex-basis", token) -> {
+                basis = token
+                prevWasGrow = false
+            }
+            else -> return null
+        }
+    }
+    if (grow == null) return null
+    return listOf(
+        "flex-grow" to grow,
+        "flex-shrink" to (shrink ?: "1"),
+        "flex-basis" to (basis ?: "0%"),
     )
 }
 

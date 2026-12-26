@@ -759,6 +759,69 @@ internal fun svgTextAnchorOffset(anchor: String?, advance: Float, rtl: Boolean, 
         else -> if (rtl) advance + indent else 0f
     }
 
+// SVG 2 §11.4.2.2: when text-align is explicitly declared on inline-size text, place the wrapping box
+// using text-anchor and align each line within that box according to text-align.
+internal fun svgInlineLineOffset(
+    wrapWidth: Float?,
+    lineWidth: Float,
+    textAnchor: String?,
+    style: SvgStyle,
+    rtl: Boolean,
+    indent: Float,
+): Float {
+    if (wrapWidth == null || !style.hasDeclared("text-align")) {
+        return svgTextAnchorOffset(textAnchor, lineWidth, rtl, indent)
+    }
+    val boxLeft = svgTextAnchorOffset(textAnchor, wrapWidth, rtl, 0f)
+    return boxLeft + when (style["text-align"]?.lowercase()) {
+        "center" -> (wrapWidth - lineWidth) * 0.5f + if (rtl) -indent * 0.5f else indent * 0.5f
+        "left" -> if (rtl) 0f else indent
+        "right" -> wrapWidth - lineWidth - if (rtl) indent else 0f
+        "end" -> if (rtl) 0f else wrapWidth - lineWidth
+        else -> if (rtl) wrapWidth - lineWidth - indent else indent
+    }
+}
+
+internal fun svgTextTransform(text: String, style: SvgStyle, afterWordBoundary: Boolean): String = when (style["text-transform"]) {
+    "uppercase" -> text.uppercase()
+    "lowercase" -> text.lowercase()
+    "capitalize" -> buildString(text.length) {
+        var boundary = afterWordBoundary
+        for (ch in text) {
+            if (ch.isLetterOrDigit()) {
+                append(if (boundary) ch.uppercaseChar() else ch)
+                boundary = false
+            } else {
+                append(ch)
+                boundary = true
+            }
+        }
+    }
+    else -> text
+}
+
+internal fun svgTabSpaceCount(style: SvgStyle): Int {
+    if (!style.hasDeclared("tab-size")) return 1
+    val raw = style["tab-size"]?.trim() ?: return 1
+    val count = cssNumericValue(raw)
+    if (count != null) return count.toInt().coerceIn(0, 32)
+    val fontSize = svgLength(style["font-size"], 16f, 16f).coerceAtLeast(1f)
+    val px = svgLength(raw, fontSize, 0f, fontSize)
+    return (px / (fontSize * 0.5f)).toInt().coerceIn(0, 32)
+}
+
+internal fun svgFontStretchPercent(value: String?): Float = when (value?.lowercase()) {
+    "ultra-condensed" -> 50f
+    "extra-condensed" -> 62.5f
+    "condensed" -> 75f
+    "semi-condensed" -> 87.5f
+    "semi-expanded" -> 112.5f
+    "expanded" -> 125f
+    "extra-expanded" -> 150f
+    "ultra-expanded" -> 200f
+    else -> value?.removeSuffix("%")?.takeIf { value.endsWith('%') }?.toFloatOrNull()?.takeIf { it > 0f } ?: 100f
+}
+
 internal inline fun svgTextAdvance(first: Int, after: Int, advance: (Int) -> Float): Float {
     var width = 0f
     for (index in first until after) width += advance(index)

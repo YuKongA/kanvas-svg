@@ -90,7 +90,7 @@ internal expect class Path() {
 
     enum class Direction { CW }
     enum class FillType { WINDING, EVEN_ODD }
-    enum class Op { INTERSECT, UNION }
+    enum class Op { INTERSECT, UNION, DIFFERENCE }
 }
 
 internal expect class Matrix() {

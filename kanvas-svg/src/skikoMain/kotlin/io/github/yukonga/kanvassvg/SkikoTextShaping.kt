@@ -8,6 +8,7 @@ import org.jetbrains.skia.FontMgr
 import org.jetbrains.skia.FontSlant
 import org.jetbrains.skia.FontStyle
 import org.jetbrains.skia.FontVariation
+import org.jetbrains.skia.FontWidth
 import org.jetbrains.skia.ManagedString
 import org.jetbrains.skia.Point
 import org.jetbrains.skia.Typeface
@@ -41,6 +42,8 @@ internal data class SkikoTextFont(
     private val family: String?,
     val size: Float,
     private val weight: Int,
+    private val width: Int,
+    private val stretchPercent: Float,
     private val slant: FontSlant,
     private val obliqueSkew: Float?,
     private val geometricPrecision: Boolean,
@@ -64,6 +67,8 @@ internal data class SkikoTextFont(
             "lighter" -> 300
             else -> value?.toIntOrNull()?.coerceIn(1, 1000) ?: 400
         },
+        width = skikoFontWidth(style["font-stretch"]),
+        stretchPercent = svgFontStretchPercent(style["font-stretch"]),
         slant = when (style["font-style"]) {
             "italic" -> FontSlant.ITALIC
             "oblique" -> FontSlant.OBLIQUE
@@ -82,7 +87,7 @@ internal data class SkikoTextFont(
     fun makeFont(resources: SvgFontResources?): Font {
         require(size in 0f..MAX_TEXT_FONT_SIZE) { "SVG text font size exceeds its limit" }
         val manager = FontMgr.default
-        val requested = FontStyle.NORMAL.withWeight(weight).withSlant(slant)
+        val requested = FontStyle.NORMAL.withWeight(weight).withWidth(width).withSlant(slant)
         for (candidate in family?.let(::svgFontFamilies).orEmpty()) {
             makeFont(candidate, resources)?.let { return it }
         }
@@ -98,7 +103,7 @@ internal data class SkikoTextFont(
         if (name.isEmpty()) return null
         resources?.resolve(candidate, weight, slant != FontSlant.UPRIGHT)?.let { return makeFont(it) }
         val manager = FontMgr.default
-        val requested = FontStyle.NORMAL.withWeight(weight).withSlant(slant)
+        val requested = FontStyle.NORMAL.withWeight(weight).withWidth(width).withSlant(slant)
         val face = if (candidate.quoted) manager.matchFamilyStyle(name, requested) else when (name.lowercase()) {
             "sans-serif", "system-ui" -> manager.matchFamiliesStyle(sansFamilies, requested)
             "serif" -> manager.matchFamiliesStyle(serifFamilies, requested)
@@ -109,10 +114,22 @@ internal data class SkikoTextFont(
     }
 
     private fun makeFont(face: Typeface): Font {
-        if (variations.isEmpty()) return makeFont(face, emptyList())
-        val axes = face.variationAxes ?: return makeFont(face, emptyList())
+        val axes = face.variationAxes
+        if (axes == null || (variations.isEmpty() && weight == 400 && stretchPercent == 100f && slant == FontSlant.UPRIGHT)) {
+            return makeFont(face, emptyList())
+        }
+        val hasItalAxis = axes.any { it.tag == "ital" }
         val coordinates = axes.mapNotNull { axis ->
-            variations[axis.tag]?.let { FontVariation(axis._tag, it.coerceIn(axis.minValue, axis.maxValue)) }
+            val explicit = variations[axis.tag]
+            val value = when {
+                explicit != null -> explicit
+                axis.tag == "wght" && weight != 400 -> weight.toFloat()
+                axis.tag == "wdth" && stretchPercent != 100f -> stretchPercent
+                axis.tag == "ital" && slant == FontSlant.ITALIC -> 1f
+                axis.tag == "slnt" && (slant == FontSlant.OBLIQUE || slant == FontSlant.ITALIC && !hasItalAxis) -> -14f
+                else -> null
+            }
+            value?.let { FontVariation(axis._tag, it.coerceIn(axis.minValue, axis.maxValue)) }
         }
         if (coordinates.isEmpty()) return makeFont(face, emptyList())
         val varied = try {
@@ -150,6 +167,21 @@ internal data class SkikoTextFont(
             }
         }
     }
+}
+
+internal fun skikoFontWidth(value: String?): Int {
+    val pct = svgFontStretchPercent(value)
+    return when {
+        pct <= 56.25f -> FontWidth.ULTRA_CONDENSED
+        pct <= 68.75f -> FontWidth.EXTRA_CONDENSED
+        pct <= 81.25f -> FontWidth.CONDENSED
+        pct <= 93.75f -> FontWidth.SEMI_CONDENSED
+        pct <= 106.25f -> FontWidth.NORMAL
+        pct <= 118.75f -> FontWidth.SEMI_EXPANDED
+        pct <= 137.5f -> FontWidth.EXPANDED
+        pct <= 175f -> FontWidth.EXTRA_EXPANDED
+        else -> FontWidth.ULTRA_EXPANDED
+    }.value
 }
 
 internal class SkikoGlyphRun(

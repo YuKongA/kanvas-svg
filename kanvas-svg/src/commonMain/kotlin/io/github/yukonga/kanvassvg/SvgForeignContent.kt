@@ -25,6 +25,7 @@ internal class SvgForeignContent(
 ) {
     private val paint by lazy { Paint(Paint.ANTI_ALIAS_FLAG) }
     private val gradients by lazy { HashMap<String, MaskGradient?>() }
+    private var nextDomOrder = 0
 
     fun draw(node: SvgNode, style: SvgStyle) {
         val local = Area(0f, 0f, viewport.width, viewport.height)
@@ -51,6 +52,7 @@ internal class SvgForeignContent(
             val pictureRect: RectF?, val children: List<Item>,
             val position: String, val anchoredX: Boolean, val anchoredY: Boolean,
             val flexLimits: FlexLimits?, val paintBorders: Boolean = true, val captions: TableCaptions? = null,
+            val domOrder: Int = 0,
         ) : Item {
             var offsetX = 0f
             var offsetY = 0f
@@ -399,12 +401,26 @@ internal class SvgForeignContent(
     }
 
     private fun addPositioned(items: MutableList<Item>, positioned: MutableList<Item.Box>) {
-        if (positioned.isEmpty()) return
-        positioned.sortBy { it.style["z-index"]?.toIntOrNull() ?: 0 }
-        val inFront = positioned.indexOfFirst { (it.style["z-index"]?.toIntOrNull() ?: 0) >= 0 }
-        val behind = if (inFront < 0) positioned.size else inFront
-        items.addAll(0, positioned.subList(0, behind))
-        items.addAll(positioned.subList(behind, positioned.size))
+        // Also collect relatively positioned items with explicit z-index so they participate in paint ordering.
+        val relative = ArrayList<Item.Box>()
+        val iterator = items.iterator()
+        while (iterator.hasNext()) {
+            val item = iterator.next()
+            if (item is Item.Box && item.position == "relative" && item.style["z-index"]?.toIntOrNull() != null) {
+                relative.add(item)
+                iterator.remove()
+            }
+        }
+        if (positioned.isEmpty() && relative.isEmpty()) return
+        val stacked = ArrayList<Item.Box>(positioned.size + relative.size).apply {
+            addAll(relative)
+            addAll(positioned)
+        }
+        stacked.sortWith(compareBy<Item.Box> { it.style["z-index"]?.toIntOrNull() ?: 0 }.thenBy { it.domOrder })
+        val inFront = stacked.indexOfFirst { (it.style["z-index"]?.toIntOrNull() ?: 0) >= 0 }
+        val behind = if (inFront < 0) stacked.size else inFront
+        items.addAll(0, stacked.subList(0, behind))
+        items.addAll(stacked.subList(behind, stacked.size))
     }
 
     private class FlexAxis(val horizontal: Boolean, val reverse: Boolean, private val logicalReverse: Boolean) {
@@ -520,7 +536,22 @@ internal class SvgForeignContent(
 
         private fun addItem(node: SvgNode, style: SvgStyle, margins: Edges, text: List<Pair<SvgNode, SvgStyle>>? = null) {
             val crossSize = definiteCross.takeUnless { wraps }?.let { stretchSize(style, margins, it) }
-            items.add(FlexItem(node, style, margins, measure(node, style, margins, text, null, crossSize), text))
+            val basis = resolveFlexBasis(style)
+            items.add(FlexItem(node, style, margins, measure(node, style, margins, text, basis, crossSize), text))
+        }
+
+        private fun resolveFlexBasis(style: SvgStyle): Float? {
+            val raw = style["flex-basis"]?.trim()?.lowercase() ?: return null
+            if (raw == "auto" || raw == "content") return null
+            val font = style.fontSize()
+            val basis = svgLength(raw, definiteMain ?: Float.NaN, Float.NaN, font, viewport).takeIf { it.isFinite() && it >= 0f } ?: return null
+            if (style["box-sizing"].equals("border-box", true)) return basis
+            val pad = padding(style, area.width, font)
+            val border = Edges(
+                borderWidth(style, "top", font), borderWidth(style, "right", font),
+                borderWidth(style, "bottom", font), borderWidth(style, "left", font),
+            )
+            return basis + if (horizontal) pad.width + border.width else pad.height + border.height
         }
 
         private fun measure(
@@ -1007,7 +1038,8 @@ internal class SvgForeignContent(
         private fun flushText() {
             val pending = text ?: return
             text = null
-            if (pending.all { (node, _) -> node.text.all(::isCollapsibleSpace) }) return
+            if (pending.all { (node, inherited) -> !inherited.preservesTextSpaces() && !inherited.preservesTextBreaks() &&
+                    node.text.all(::isCollapsibleSpace) }) return
             items.add(GridItem(anonymousLayoutBox, SvgStyle(emptyMap(), style, style.language), GridRange(null, 1), GridRange(null, 1), pending))
         }
 
@@ -1854,7 +1886,14 @@ internal class SvgForeignContent(
             position == "relative" -> flowX + marginLeft + (left ?: -(right ?: 0f))
             else -> flowX + marginLeft
         }
+        val autoTop = !itemMarginsHandled && !flexItem && !tableCell && style["margin-top"].equals("auto", true)
+        val autoBottom = !itemMarginsHandled && !flexItem && !tableCell && style["margin-bottom"].equals("auto", true)
         val y = when {
+            absolute && top != null && bottom != null && area.height != null && fixedHeight != null && (autoTop || autoBottom) -> {
+                val extraY = (area.height - top - bottom - fixedHeight - vertical - margins.height).coerceAtLeast(0f)
+                val topAuto = if (autoTop && autoBottom) extraY * 0.5f else if (autoTop) extraY else 0f
+                area.y + top + margins.top + topAuto
+            }
             absolute && top != null -> area.y + top + margins.top
             absolute && bottom != null && area.height != null && fixedHeight != null ->
                 area.y + area.height - bottom - fixedHeight - vertical - margins.bottom
@@ -1866,10 +1905,11 @@ internal class SvgForeignContent(
         val alt = if (node.isXhtml && node.name == "img") node["alt"] else null
         val children = if (picture == null && (table || grid || node.children.isNotEmpty() || !alt.isNullOrEmpty() || anonymousText != null)) {
             val content = Area(contentX, contentY, widthLimit, fixedHeight)
-            val childPositioning = if (position != "static") {
+            val establishesContainingBlock = position != "static" || (node.isXhtml && style.hasXhtmlTransform())
+            val childPositioning = if (establishesContainingBlock) {
                 Area(border.left, border.top, widthLimit + padding.width, fixedHeight?.plus(padding.height))
             } else positioning.relativeTo(x, y)
-            val initial = initialPositioning.relativeTo(x, y)
+            val initial = if (node.isXhtml && style.hasXhtmlTransform()) childPositioning else initialPositioning.relativeTo(x, y)
             if (table) {
                 val frame = Edges(contentY, border.right + padding.right, border.bottom + padding.bottom, contentX)
                 Table(content, childPositioning, initial, style, fixedWidth == null, minWidth, frame).finish(node)
@@ -1920,7 +1960,7 @@ internal class SvgForeignContent(
         ) else null
         val result = Item.Box(node, style, actualX, actualY, width + horizontal, height + vertical, border, padding, picture, pictureRect,
             children?.items.orEmpty(), position, left != null || right != null, top != null || bottom != null && area.height != null,
-            flexLimits, paintBorders = tableBorders == null, captions = captions)
+            flexLimits, paintBorders = tableBorders == null, captions = captions, domOrder = ++nextDomOrder)
         if (tableCell) {
             result.contentOffsetY = (height - (children?.height ?: 0f)).coerceAtLeast(0f) * cellBlockAlignment(style)
         }
@@ -1931,7 +1971,11 @@ internal class SvgForeignContent(
         return result
     }
 
-    private fun paint(item: Item, x: Float = 0f, y: Float = 0f, positionX: Float = 0f, positionY: Float = 0f) {
+    private fun paint(
+        item: Item, x: Float = 0f, y: Float = 0f,
+        positionX: Float = 0f, positionY: Float = 0f,
+        fixedPositionX: Float = 0f, fixedPositionY: Float = 0f,
+    ) {
         val save = canvas.save()
         try {
             when (item) {
@@ -1939,7 +1983,7 @@ internal class SvgForeignContent(
                     canvas.translate(item.x, item.y)
                     drawText(item.runs)
                 }
-                is Item.Box -> paintBox(item, x, y, positionX, positionY)
+                is Item.Box -> paintBox(item, x, y, positionX, positionY, fixedPositionX, fixedPositionY)
                 is Item.TableBorders -> item.grid.draw(item.x, item.y)
             }
         } finally {
@@ -1947,53 +1991,87 @@ internal class SvgForeignContent(
         }
     }
 
-    private fun paintBox(box: Item.Box, x: Float, y: Float, positionX: Float, positionY: Float) {
+    private fun paintBox(
+        box: Item.Box, x: Float, y: Float,
+        positionX: Float, positionY: Float,
+        fixedPositionX: Float, fixedPositionY: Float,
+    ) {
         val style = box.style
         val alpha = svgLength(style["opacity"], 1f, 1f).coerceIn(0f, 1f)
         if (alpha == 0f) return
         // Flex placement moves the box, but explicit insets still use the original containing block.
         val shiftX = box.offsetX + if (!box.anchoredX) 0f else when (box.position) {
-            "fixed" -> -x
+            "fixed" -> fixedPositionX - x
             "absolute" -> positionX - x
             else -> 0f
         }
         val shiftY = box.offsetY + if (!box.anchoredY) 0f else when (box.position) {
-            "fixed" -> -y
+            "fixed" -> fixedPositionY - y
             "absolute" -> positionY - y
             else -> 0f
         }
         val childX = x + shiftX
         val childY = y + shiftY
-        val childPositionX = if (box.position == "static") positionX else childX
-        val childPositionY = if (box.position == "static") positionY else childY
+        val hasTransform = box.node.isXhtml && style.hasXhtmlTransform()
+        val childPositionX = if (box.position == "static" && !hasTransform) positionX else childX
+        val childPositionY = if (box.position == "static" && !hasTransform) positionY else childY
+        val childFixedX = if (hasTransform) childX else fixedPositionX
+        val childFixedY = if (hasTransform) childY else fixedPositionY
         canvas.translate(box.x + shiftX, box.y + shiftY)
         val captions = box.captions
         val rect = RectF(0f, captions?.top ?: 0f, box.width, box.height - (captions?.bottom ?: 0f))
-        if (box.node.isXhtml && style["transform"] != "none") {
+        if (hasTransform) {
             val transformStyle = SvgStyle(mapOf(
-                "transform" to style["transform"], "transform-origin" to (style["transform-origin"] ?: "50% 50%"),
-                "transform-box" to "border-box",
+                "transform" to style["transform"],
+                "translate" to style["translate"],
+                "rotate" to style["rotate"],
+                "scale" to style["scale"],
+                "transform-origin" to (style["transform-origin"] ?: "50% 50%"),
+                "transform-box" to (if (style.hasDeclared("transform-box")) style["transform-box"] else "border-box"),
             ), style)
             elementTransform(box.node, transformStyle, viewport) { rect }?.let(canvas::concat)
         }
         val clipped = box.node.isXhtml && style["overflow"] != "visible"
+        val radii = if (box.node.isXhtml && !rect.isEmpty) resolveBorderRadii(style, rect) else null
+        val shadows = if (box.node.isXhtml && !rect.isEmpty) style["box-shadow"]?.let(::xhtmlBoxShadows)?.takeIf { it.isNotEmpty() } else null
+        val hasOutline = box.node.isXhtml && !rect.isEmpty && xhtmlBorderStyle(style["outline-style"])?.visible == true
         val layer = if (alpha < 1f && box.node.isXhtml) {
-            opacityLayer(alpha, rect.takeIf { captions == null && (clipped || box.children.isEmpty()) })
+            opacityLayer(alpha, rect.takeIf { captions == null && shadows == null && !hasOutline && (clipped || box.children.isEmpty()) })
         } else null
         try {
             val visible = style["visibility"] != "hidden" && style["visibility"] != "collapse"
             if (!rect.isEmpty && visible && box.node.isXhtml) {
+                if (shadows != null) paintBoxShadows(rect, radii, shadows, style, inset = false)
                 fun boxRect(keyword: String): RectF = when (keyword.lowercase()) {
                     "content-box" -> RectF(box.border.left + box.padding.left, rect.top + box.border.top + box.padding.top,
                         box.width - box.border.right - box.padding.right, rect.bottom - box.border.bottom - box.padding.bottom)
                     "padding-box" -> RectF(box.border.left, rect.top + box.border.top, box.width - box.border.right, rect.bottom - box.border.bottom)
                     else -> rect
                 }
+                fun boxRadii(keyword: String): BorderRadii? = radii?.let {
+                    when (keyword.lowercase()) {
+                        "content-box" -> it.inset(box.border.left + box.padding.left, box.border.top + box.padding.top,
+                            box.border.right + box.padding.right, box.border.bottom + box.padding.bottom)
+                        "padding-box" -> it.inset(box.border.left, box.border.top, box.border.right, box.border.bottom)
+                        else -> it
+                    }
+                }
                 val css = style["background-image"] ?: "none"
                 val images = if (css.equals("none", true)) emptyList() else maskList(css).orEmpty()
                 val clips = maskList(style["background-clip"] ?: "border-box") ?: listOf("border-box")
-                val colorClip = boxRect(clips[(images.size - 1).coerceAtLeast(0) % clips.size])
-                if (!colorClip.isEmpty) fillRect(colorClip, svgColor(style["background-color"], svgColor(style["color"]) ?: Color.BLACK))
+                val colorClipKey = clips[(images.size - 1).coerceAtLeast(0) % clips.size]
+                val colorClip = boxRect(colorClipKey)
+                val colorRadii = boxRadii(colorClipKey)
+                if (!colorClip.isEmpty) {
+                    val bgColor = svgColor(style["background-color"], svgColor(style["color"], darkMode = style.darkMode) ?: Color.BLACK, style.darkMode)
+                    if (bgColor != null && Color.alpha(bgColor) != 0) {
+                        if (colorRadii == null) paintRect(colorClip, bgColor)
+                        else {
+                            paint.color = bgColor
+                            canvas.drawPath(roundedRectPath(colorClip, colorRadii), paint)
+                        }
+                    }
+                }
                 if (images.isNotEmpty()) {
                     charge(1 + css.length / 16)
                     val origins = maskList(style["background-origin"] ?: "padding-box") ?: listOf("padding-box")
@@ -2004,22 +2082,37 @@ internal class SvgForeignContent(
                         val image = images[index]
                         if (image.equals("none", true)) continue
                         charge(1)
-                        val clip = boxRect(clips[index % clips.size])
+                        val clipKey = clips[index % clips.size]
+                        val clip = boxRect(clipKey)
                         if (clip.isEmpty) continue
-                        background(clip, boxRect(origins[index % origins.size]), image, style, gradients.getOrPut(image) { maskGradient(image) },
-                            positions[index % positions.size], sizes[index % sizes.size].lowercase(), repeats[index % repeats.size])
+                        val clipRadii = boxRadii(clipKey)
+                        val bgSave = if (clipRadii != null) canvas.save().also { canvas.clipPath(roundedRectPath(clip, clipRadii)) } else null
+                        try {
+                            background(clip, boxRect(origins[index % origins.size]), image, style, gradients.getOrPut(image) { maskGradient(image) },
+                                positions[index % positions.size], sizes[index % sizes.size].lowercase(), repeats[index % repeats.size])
+                        } finally {
+                            if (bgSave != null) canvas.restoreToCount(bgSave)
+                        }
                     }
                 }
-                if (box.paintBorders) paintBorder(box, rect.top, rect.bottom)
+                if (shadows != null) {
+                    val padRect = boxRect("padding-box")
+                    if (!padRect.isEmpty) paintBoxShadows(padRect, boxRadii("padding-box"), shadows, style, inset = true)
+                }
+                if (box.paintBorders) paintBorder(box, rect.top, rect.bottom, radii)
+                paintOutline(rect, radii, style)
             }
             fun paintRange(from: Int, until: Int) {
                 for (index in from until until) {
-                    paint(box.children[index], childX, childY + box.contentOffsetY, childPositionX, childPositionY)
+                    paint(box.children[index], childX, childY + box.contentOffsetY, childPositionX, childPositionY, childFixedX, childFixedY)
                 }
             }
             fun paintContent(from: Int, until: Int) {
                 if (clipped) {
-                    canvas.clipRect(box.border.left, rect.top + box.border.top, box.width - box.border.right, rect.bottom - box.border.bottom)
+                    val padRect = RectF(box.border.left, rect.top + box.border.top, box.width - box.border.right, rect.bottom - box.border.bottom)
+                    val innerRadii = radii?.inset(box.border.left, box.border.top, box.border.right, box.border.bottom)
+                    if (innerRadii != null) canvas.clipPath(roundedRectPath(padRect, innerRadii))
+                    else canvas.clipRect(padRect.left, padRect.top, padRect.right, padRect.bottom)
                 }
                 if (visible || !box.node.isXhtml) {
                     val pictureRect = box.pictureRect
@@ -2043,7 +2136,7 @@ internal class SvgForeignContent(
         }
     }
 
-    private fun paintBorder(box: Item.Box, top: Float, end: Float) {
+    private fun paintBorder(box: Item.Box, top: Float, end: Float, radii: BorderRadii?) {
         val edges = box.border
         if (edges.width == 0f && edges.height == 0f) return
         val width = box.width
@@ -2051,6 +2144,29 @@ internal class SvgForeignContent(
         val bottom = end - edges.bottom
         val innerTop = top + edges.top
         val currentColor = svgColor(box.style["color"], darkMode = box.style.darkMode) ?: Color.BLACK
+        if (radii != null) {
+            val outerRect = RectF(0f, top, width, end)
+            val innerRect = RectF(edges.left, innerTop, right, bottom)
+            val ring = roundedRectPath(outerRect, radii)
+            if (!innerRect.isEmpty) {
+                val inner = roundedRectPath(innerRect, radii.inset(edges.left, edges.top, edges.right, edges.bottom))
+                ring.op(inner, Path.Op.DIFFERENCE)
+            }
+            val save = canvas.save()
+            try {
+                if (!canvas.clipPath(ring)) return
+                paintBorderSides(box, top, end, edges, width, right, bottom, innerTop, currentColor)
+            } finally {
+                canvas.restoreToCount(save)
+            }
+            return
+        }
+        paintBorderSides(box, top, end, edges, width, right, bottom, innerTop, currentColor)
+    }
+
+    private fun paintBorderSides(
+        box: Item.Box, top: Float, end: Float, edges: Edges, width: Float, right: Float, bottom: Float, innerTop: Float, currentColor: Int,
+    ) {
         fun edge(side: String, x0: Float, y0: Float, x1: Float, y1: Float, x2: Float, y2: Float, x3: Float, y3: Float) {
             val color = svgColor(box.style["border-$side-color"], currentColor, box.style.darkMode) ?: return
             if (Color.alpha(color) == 0) return
@@ -2118,11 +2234,6 @@ internal class SvgForeignContent(
         if (edges.left > 0f) edge("left", 0f, end, 0f, top, edges.left, innerTop, edges.left, bottom)
     }
 
-    private fun fillRect(rect: RectF, color: Int?) {
-        if (color == null || Color.alpha(color) == 0) return
-        paintRect(rect, color)
-    }
-
     private fun paintRect(rect: RectF, color: Int) = paintRect(rect.left, rect.top, rect.right, rect.bottom, color)
 
     private fun paintRect(left: Float, top: Float, right: Float, bottom: Float, color: Int) {
@@ -2160,6 +2271,193 @@ internal class SvgForeignContent(
         }
     }
 
+    private class BorderRadii(
+        val tlx: Float, val tly: Float, val trx: Float, val tryy: Float,
+        val brx: Float, val bry: Float, val blx: Float, val bly: Float,
+    ) {
+        val isZero get() = tlx <= 0f && tly <= 0f && trx <= 0f && tryy <= 0f && brx <= 0f && bry <= 0f && blx <= 0f && bly <= 0f
+
+        fun inset(left: Float, top: Float, right: Float, bottom: Float): BorderRadii? = BorderRadii(
+            (tlx - left).coerceAtLeast(0f), (tly - top).coerceAtLeast(0f),
+            (trx - right).coerceAtLeast(0f), (tryy - top).coerceAtLeast(0f),
+            (brx - right).coerceAtLeast(0f), (bry - bottom).coerceAtLeast(0f),
+            (blx - left).coerceAtLeast(0f), (bly - bottom).coerceAtLeast(0f),
+        ).takeUnless { it.isZero }
+
+        fun expand(delta: Float): BorderRadii? = if (delta == 0f) this else BorderRadii(
+            if (tlx > 0f) (tlx + delta).coerceAtLeast(0f) else 0f,
+            if (tly > 0f) (tly + delta).coerceAtLeast(0f) else 0f,
+            if (trx > 0f) (trx + delta).coerceAtLeast(0f) else 0f,
+            if (tryy > 0f) (tryy + delta).coerceAtLeast(0f) else 0f,
+            if (brx > 0f) (brx + delta).coerceAtLeast(0f) else 0f,
+            if (bry > 0f) (bry + delta).coerceAtLeast(0f) else 0f,
+            if (blx > 0f) (blx + delta).coerceAtLeast(0f) else 0f,
+            if (bly > 0f) (bly + delta).coerceAtLeast(0f) else 0f,
+        ).takeUnless { it.isZero }
+    }
+
+    private fun resolveBorderRadii(style: SvgStyle, rect: RectF): BorderRadii? {
+        val font = style.fontSize()
+        val w = rect.width()
+        val h = rect.height()
+        fun corner(property: String): Pair<Float, Float> {
+            val raw = style[property] ?: return 0f to 0f
+            if (raw == "0") return 0f to 0f
+            val tokens = maskTokens(raw)
+            val rx = svgLength(tokens.getOrNull(0), w, 0f, font, viewport).coerceAtLeast(0f)
+            val ry = svgLength(tokens.getOrNull(1) ?: tokens.getOrNull(0), h, 0f, font, viewport).coerceAtLeast(0f)
+            return rx to ry
+        }
+        val (tlx, tly) = corner("border-top-left-radius")
+        val (trx, tryy) = corner("border-top-right-radius")
+        val (brx, bry) = corner("border-bottom-right-radius")
+        val (blx, bly) = corner("border-bottom-left-radius")
+        if (tlx <= 0f && tly <= 0f && trx <= 0f && tryy <= 0f && brx <= 0f && bry <= 0f && blx <= 0f && bly <= 0f) return null
+        // CSS Backgrounds 3 §5.5: scale down overlapping corner curves proportionally.
+        var factor = 1f
+        fun clampSum(sum: Float, extent: Float) {
+            if (sum > extent && sum > 0f) factor = minOf(factor, extent / sum)
+        }
+        clampSum(tlx + trx, w)
+        clampSum(blx + brx, w)
+        clampSum(tly + bly, h)
+        clampSum(tryy + bry, h)
+        return BorderRadii(
+            tlx * factor, tly * factor, trx * factor, tryy * factor,
+            brx * factor, bry * factor, blx * factor, bly * factor,
+        )
+    }
+
+    private fun roundedRectPath(rect: RectF, radii: BorderRadii?): Path {
+        val path = Path()
+        if (radii == null || radii.isZero || rect.isEmpty) {
+            path.addRect(rect.left, rect.top, rect.right, rect.bottom, Path.Direction.CW)
+            return path
+        }
+        val w = rect.width()
+        val h = rect.height()
+        var factor = 1f
+        fun clampSum(sum: Float, side: Float) { if (sum > side && sum > 0f) factor = minOf(factor, side / sum) }
+        clampSum(radii.tlx + radii.trx, w)
+        clampSum(radii.blx + radii.brx, w)
+        clampSum(radii.tly + radii.bly, h)
+        clampSum(radii.tryy + radii.bry, h)
+        val tlx = radii.tlx * factor
+        val tly = radii.tly * factor
+        val trx = radii.trx * factor
+        val tryy = radii.tryy * factor
+        val brx = radii.brx * factor
+        val bry = radii.bry * factor
+        val blx = radii.blx * factor
+        val bly = radii.bly * factor
+        val l = rect.left
+        val t = rect.top
+        val r = rect.right
+        val b = rect.bottom
+        val k = 0.55228475f // 4 * (sqrt(2) - 1) / 3
+        path.moveTo(l + tlx, t)
+        path.lineTo(r - trx, t)
+        if (trx > 0f || tryy > 0f) {
+            path.cubicTo(r - trx * (1f - k), t, r, t + tryy * (1f - k), r, t + tryy)
+        }
+        path.lineTo(r, b - bry)
+        if (brx > 0f || bry > 0f) {
+            path.cubicTo(r, b - bry * (1f - k), r - brx * (1f - k), b, r - brx, b)
+        }
+        path.lineTo(l + blx, b)
+        if (blx > 0f || bly > 0f) {
+            path.cubicTo(l + blx * (1f - k), b, l, b - bly * (1f - k), l, b - bly)
+        }
+        path.lineTo(l, t + tly)
+        if (tlx > 0f || tly > 0f) {
+            path.cubicTo(l, t + tly * (1f - k), l + tlx * (1f - k), t, l + tlx, t)
+        }
+        path.close()
+        return path
+    }
+
+    private fun paintBoxShadows(rect: RectF, radii: BorderRadii?, shadows: List<XhtmlBoxShadow>, style: SvgStyle, inset: Boolean) {
+        val font = style.fontSize()
+        val currentColor = svgColor(style["color"], darkMode = style.darkMode) ?: Color.BLACK
+        for (shadow in shadows.asReversed()) {
+            if (shadow.inset != inset) continue
+            val color = (shadow.color?.let { svgColor(it, currentColor, style.darkMode) } ?: currentColor)
+            val baseAlpha = Color.alpha(color)
+            if (baseAlpha == 0) continue
+            val dx = svgLength(shadow.offsetX, 0f, 0f, font, viewport)
+            val dy = svgLength(shadow.offsetY, 0f, 0f, font, viewport)
+            val blur = shadow.blur?.let { svgLength(it, 0f, 0f, font, viewport).coerceAtLeast(0f) } ?: 0f
+            val spread = shadow.spread?.let { svgLength(it, 0f, 0f, font, viewport) } ?: 0f
+            val steps = if (blur <= 0f) 1 else kotlin.math.ceil(blur).toInt().coerceIn(3, 12)
+            charge(steps)
+            val save = canvas.save()
+            try {
+                if (inset) {
+                    if (!canvas.clipPath(roundedRectPath(rect, radii))) continue
+                    val outer = RectF(rect.left - blur - abs(spread) - abs(dx) - 4f, rect.top - blur - abs(spread) - abs(dy) - 4f,
+                        rect.right + blur + abs(spread) + abs(dx) + 4f, rect.bottom + blur + abs(spread) + abs(dy) + 4f)
+                    for (step in 0 until steps) {
+                        val t = if (steps == 1) 0f else (step + 0.5f) / steps
+                        val delta = spread + (t - 0.5f) * blur
+                        val hole = RectF(rect.left + dx + delta, rect.top + dy + delta, rect.right + dx - delta, rect.bottom + dy - delta)
+                        val shell = Path().apply { addRect(outer.left, outer.top, outer.right, outer.bottom, Path.Direction.CW) }
+                        if (!hole.isEmpty) shell.op(roundedRectPath(hole, radii?.expand(-delta)), Path.Op.DIFFERENCE)
+                        val stepAlpha = (baseAlpha / steps.toFloat()).toInt().coerceIn(1, 255)
+                        paint.color = (color and 0x00ffffff) or (stepAlpha shl 24)
+                        canvas.drawPath(shell, paint)
+                    }
+                } else {
+                    val clipBox = roundedRectPath(rect, radii)
+                    for (step in 0 until steps) {
+                        val t = if (steps == 1) 0f else (step + 0.5f) / steps
+                        val delta = spread + (t - 0.5f) * blur
+                        val shadowRect = RectF(rect.left + dx - delta, rect.top + dy - delta, rect.right + dx + delta, rect.bottom + dy + delta)
+                        if (shadowRect.isEmpty) continue
+                        val shadowPath = roundedRectPath(shadowRect, radii?.expand(delta))
+                        shadowPath.op(clipBox, Path.Op.DIFFERENCE)
+                        val stepAlpha = (baseAlpha / steps.toFloat()).toInt().coerceIn(1, 255)
+                        paint.color = (color and 0x00ffffff) or (stepAlpha shl 24)
+                        canvas.drawPath(shadowPath, paint)
+                    }
+                }
+            } finally {
+                canvas.restoreToCount(save)
+            }
+        }
+    }
+
+    private fun paintOutline(rect: RectF, radii: BorderRadii?, style: SvgStyle) {
+        val outlineStyle = xhtmlBorderStyle(style["outline-style"]) ?: return
+        if (!outlineStyle.visible) return
+        val font = style.fontSize()
+        val width = when (style["outline-width"]?.lowercase()) {
+            "thin" -> 1f
+            "medium" -> 3f
+            "thick" -> 5f
+            else -> style.length("outline-width", 0f, font) ?: 0f
+        }
+        if (width <= 0f) return
+        val currentColor = svgColor(style["color"], darkMode = style.darkMode) ?: Color.BLACK
+        val rawColor = style["outline-color"]
+        val color = if (rawColor.equals("invert", ignoreCase = true)) currentColor
+        else svgColor(rawColor, currentColor, style.darkMode) ?: currentColor
+        if (Color.alpha(color) == 0) return
+        val offset = style.length("outline-offset", 0f, font) ?: 0f
+        val inner = RectF(rect.left - offset, rect.top - offset, rect.right + offset, rect.bottom + offset)
+        val outer = RectF(inner.left - width, inner.top - width, inner.right + width, inner.bottom + width)
+        if (outer.isEmpty) return
+        val ring = roundedRectPath(outer, radii?.expand(offset + width))
+        if (!inner.isEmpty) ring.op(roundedRectPath(inner, radii?.expand(offset)), Path.Op.DIFFERENCE)
+        paint.color = color
+        canvas.drawPath(ring, paint)
+    }
+
+    private fun SvgStyle.hasXhtmlTransform(): Boolean =
+        this["transform"]?.equals("none", true) == false ||
+            this["translate"]?.equals("none", true) == false ||
+            this["rotate"]?.equals("none", true) == false ||
+            this["scale"]?.equals("none", true) == false
+
     private fun SvgStyle.position() = this["position"].orEmpty().lowercase()
 
     private fun SvgStyle.fontSize() = svgLength(this["font-size"], 16f, 16f)
@@ -2170,7 +2468,13 @@ internal class SvgForeignContent(
     private fun textStyle(source: SvgStyle, overrides: Map<String, String?>): SvgStyle {
         val values = mapOf(
             "fill" to "currentColor", "stroke" to "none", "fill-opacity" to "1", "paint-order" to "normal",
-            "writing-mode" to "horizontal-tb", "text-decoration" to source["text-decoration"],
+            "writing-mode" to "horizontal-tb",
+            "text-decoration" to source["text-decoration"],
+            "text-decoration-style" to source["text-decoration-style"],
+            "text-decoration-color" to source["text-decoration-color"],
+            "text-decoration-thickness" to source["text-decoration-thickness"],
+            "text-underline-offset" to source["text-underline-offset"],
+            "text-transform" to source["text-transform"],
             "unicode-bidi" to source["unicode-bidi"],
         ) + overrides
         return SvgStyle(values, source, source.language)

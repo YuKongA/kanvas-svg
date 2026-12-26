@@ -229,7 +229,7 @@ internal actual class Path(internal val native: AndroidPath) {
 
     actual enum class Direction { CW }
     actual enum class FillType { WINDING, EVEN_ODD }
-    actual enum class Op { INTERSECT, UNION }
+    actual enum class Op { INTERSECT, UNION, DIFFERENCE }
 }
 
 internal actual class Matrix(internal val native: AndroidMatrix) {

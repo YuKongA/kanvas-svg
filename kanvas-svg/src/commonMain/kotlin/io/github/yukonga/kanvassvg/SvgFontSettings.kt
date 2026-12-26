@@ -24,18 +24,32 @@ private val numericFeatures = mapOf(
     "slashed-zero" to FontVariantFeature(4, "zero"),
 )
 
+private val capsFeatures = mapOf(
+    "normal" to emptyMap(),
+    "small-caps" to mapOf("smcp" to 1),
+    "all-small-caps" to mapOf("c2sc" to 1, "smcp" to 1),
+    "petite-caps" to mapOf("pcap" to 1),
+    "all-petite-caps" to mapOf("c2pc" to 1, "pcap" to 1),
+    "unicase" to mapOf("unic" to 1),
+    "titling-caps" to mapOf("titl" to 1),
+)
+
+internal fun svgCapsFeatures(value: String): Map<String, Int>? = capsFeatures[value.trim().lowercase()]
+
 internal fun svgLigatureFeatures(value: String): Map<String, Int>? =
     if (value.equals("none", ignoreCase = true)) noLigatures else variantFeatures(value, ligatureFeatures)
 
 internal fun svgNumericFeatures(value: String): Map<String, Int>? = variantFeatures(value, numericFeatures)
 
-internal fun svgFontVariantComponents(value: String): Pair<String, String>? {
-    if (value.equals("none", ignoreCase = true)) return "none" to "normal"
-    if (value.equals("normal", ignoreCase = true)) return "normal" to "normal"
+internal data class SvgFontVariantComponents(val ligatures: String, val numeric: String, val caps: String)
+
+internal fun svgFontVariantComponents(value: String): SvgFontVariantComponents? {
+    if (value.equals("none", ignoreCase = true)) return SvgFontVariantComponents("none", "normal", "normal")
+    if (value.equals("normal", ignoreCase = true)) return SvgFontVariantComponents("normal", "normal", "normal")
     val cursor = CssCursor(value)
     val ligatures = StringBuilder()
     val numeric = StringBuilder()
-    var hasCaps = false
+    var caps: String? = null
     do {
         val keyword = cursor.name()?.lowercase() ?: return null
         when (keyword) {
@@ -48,8 +62,8 @@ internal fun svgFontVariantComponents(value: String): Pair<String, String>? {
                 numeric.append(keyword)
             }
             "small-caps", "all-small-caps", "petite-caps", "all-petite-caps", "unicase", "titling-caps" -> {
-                if (hasCaps) return null
-                hasCaps = true
+                if (caps != null) return null
+                caps = keyword
             }
             else -> return null
         }
@@ -58,7 +72,7 @@ internal fun svgFontVariantComponents(value: String): Pair<String, String>? {
     val ligatureValue = ligatures.toString().ifEmpty { "normal" }
     val numericValue = numeric.toString().ifEmpty { "normal" }
     if (svgLigatureFeatures(ligatureValue) == null || svgNumericFeatures(numericValue) == null) return null
-    return ligatureValue to numericValue
+    return SvgFontVariantComponents(ligatureValue, numericValue, caps ?: "normal")
 }
 
 private fun variantFeatures(value: String, features: Map<String, FontVariantFeature>): Map<String, Int>? {
@@ -115,12 +129,14 @@ private inline fun <T : Any> parseOpenTypeSettings(value: String, argument: (Str
 internal data class SvgFontFeatures(
     private val ligatures: Map<String, Int>,
     private val numeric: Map<String, Int>,
+    private val caps: Map<String, Int>,
     private val overrides: Map<String, Int>,
     private val kerning: Boolean?,
 ) {
     constructor(style: SvgStyle, explicitKerning: Boolean) : this(
         style["font-variant-ligatures"]?.let(::svgLigatureFeatures).orEmpty(),
         style["font-variant-numeric"]?.let(::svgNumericFeatures).orEmpty(),
+        style["font-variant-caps"]?.let(::svgCapsFeatures).orEmpty(),
         style["font-feature-settings"]?.let(::svgOpenTypeFeatures).orEmpty(),
         when {
             explicitKerning -> false
@@ -130,10 +146,11 @@ internal data class SvgFontFeatures(
     )
 
     fun resolve(disableLigatures: Boolean): Map<String, Int> {
-        if (!disableLigatures && kerning == null && ligatures.isEmpty() && numeric.isEmpty()) return overrides
+        if (!disableLigatures && kerning == null && ligatures.isEmpty() && numeric.isEmpty() && caps.isEmpty()) return overrides
         return buildMap {
             putAll(ligatures)
             putAll(numeric)
+            putAll(caps)
             kerning?.let { put("kern", if (it) 1 else 0) }
             if (disableLigatures) {
                 put("liga", 0)

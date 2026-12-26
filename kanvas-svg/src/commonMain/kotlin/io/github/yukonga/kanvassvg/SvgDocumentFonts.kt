@@ -479,6 +479,9 @@ internal class SvgFontGraphicsRun(
 }
 
 private val webFontFormats = setOf("woff", "woff2", "truetype", "opentype", "collection")
+private val supportedFontTechs = setOf(
+    "variations", "features-opentype", "color-colrv0", "color-colrv1", "color-svg", "color-sbix", "color-cbdt", "palettes",
+)
 
 private fun parseFontFaceWeight(value: String): Int? = when (value) {
     "bold" -> 700
@@ -509,14 +512,33 @@ internal fun parseSvgCssFontFace(body: String, href: String?, origin: SvgNode): 
         if (!source.name().equals("url", ignoreCase = true) || source.take() != '(') continue
         val url = source.url() ?: continue
         source.skipSpace()
-        val formats = if (source.ended) emptyList() else {
-            if (!source.name().equals("format", ignoreCase = true) || source.take() != '(') continue
+        var formats: List<String> = emptyList()
+        var validSource = true
+        while (!source.ended && validSource) {
+            val clause = source.name()?.lowercase()
+            if (source.take() != '(') {
+                validSource = false
+                break
+            }
             val arguments = source.until(")")
-            if (source.take() != ')') continue
+            if (source.take() != ')') {
+                validSource = false
+                break
+            }
             source.skipSpace()
-            if (!source.ended) continue
-            maskList(arguments)?.map { it.trim().trim('"', '\'').lowercase() } ?: continue
+            when (clause) {
+                "format" -> {
+                    val parsed = maskList(arguments)?.map { it.trim().trim('"', '\'').lowercase() }
+                    if (parsed == null) validSource = false else formats = parsed
+                }
+                "tech" -> {
+                    val techs = maskList(arguments)?.map { it.trim().trim('"', '\'').lowercase() }
+                    if (techs == null || !techs.all { it in supportedFontTechs }) validSource = false
+                }
+                else -> validSource = false
+            }
         }
+        if (!validSource) continue
         if (formats.isEmpty() || "svg" in formats) svgSources.add(SvgFontSource(url, origin))
         if ('#' !in url && (formats.isEmpty() || formats.any { it in webFontFormats })) webSources.add(SvgFontSource(url, origin))
     }
