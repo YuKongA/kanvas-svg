@@ -52,6 +52,12 @@ kotlin {
             implementation(libs.compose.foundation)
             implementation(libs.compose.ui)
             implementation(libs.coroutines.core)
+            implementation(libs.miuix.ui)
+            implementation(libs.miuix.preference)
+            implementation(libs.miuix.blur)
+            implementation(libs.miuix.glass)
+            implementation(libs.miuix.squircle)
+            implementation(libs.miuix.icons.symbol)
         }
 
         named("desktopMain") {

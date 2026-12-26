@@ -1,47 +1,124 @@
 package io.github.yukonga.kanvassvg.example
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.yukonga.kanvassvg.SvgInput
+import io.github.yukonga.kanvassvg.example.ui.component.LocalStageTouchGuard
+import io.github.yukonga.kanvassvg.example.ui.component.LocalTopAppBarCenterObstructionStart
+import io.github.yukonga.kanvassvg.example.ui.component.LocalTopAppBarTitleAlpha
+import io.github.yukonga.kanvassvg.example.ui.component.LocalTopBarStartInset
+import io.github.yukonga.kanvassvg.example.ui.component.PlaygroundSymbols
+import io.github.yukonga.kanvassvg.example.ui.component.StageTouchGuardState
+import io.github.yukonga.kanvassvg.example.ui.screen.OptionsScreen
+import io.github.yukonga.kanvassvg.example.ui.screen.PreviewScreen
+import io.github.yukonga.kanvassvg.example.ui.screen.SourceScreen
+import io.github.yukonga.kanvassvg.example.ui.theme.AppColorMode
+import io.github.yukonga.kanvassvg.example.ui.theme.LocalIsWideScreen
+import io.github.yukonga.kanvassvg.example.ui.theme.PageBackdropBox
+import io.github.yukonga.kanvassvg.example.ui.theme.PlaygroundTheme
+import io.github.yukonga.kanvassvg.example.ui.theme.optionalLayerBackdrop
+import io.github.yukonga.kanvassvg.example.ui.theme.rememberBlurBackdrop
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.glass.GlassNavigationBar
+import top.yukonga.miuix.kmp.glass.GlassNavigationItem
+import top.yukonga.miuix.kmp.glass.GlassNavigationRail
+import top.yukonga.miuix.kmp.glass.GlassNavigationRailDefaults
+import top.yukonga.miuix.kmp.glass.rememberGlassNavigationRailState
+import top.yukonga.miuix.kmp.utils.PagerGestureNestedScrollConnection
+import top.yukonga.miuix.kmp.utils.PagerNavigationSpringSpec
+import top.yukonga.miuix.kmp.utils.pagerGestureOverride
+import top.yukonga.miuix.kmp.utils.springAnimateToPage
 
-private enum class InspectorTab(val label: String) {
-    Options("Options"),
-    Source("Source"),
+private enum class PlaygroundTab(
+    val label: String,
+    val iconProvider: () -> ImageVector,
+) {
+    Preview("Preview", { PlaygroundSymbols.Preview }),
+    Options("Options", { PlaygroundSymbols.Options }),
+    Source("Source", { PlaygroundSymbols.Source }),
 }
 
-private enum class CompactTab(val label: String) {
-    Preview("Preview"),
-    Options("Options"),
-    Source("Source"),
+@Stable
+private class PlaygroundPagerState(
+    val pagerState: PagerState,
+    private val coroutineScope: CoroutineScope,
+    private val animatePageChanges: () -> Boolean,
+) {
+    var selectedPage by mutableIntStateOf(pagerState.currentPage)
+        private set
+
+    private var isNavigating = false
+    private var navJob: Job? = null
+
+    fun animateToPage(targetIndex: Int) {
+        if (targetIndex == selectedPage) return
+        navJob?.cancel()
+        selectedPage = targetIndex
+        isNavigating = true
+        navJob = coroutineScope.launch {
+            val myJob = coroutineContext.job
+            try {
+                if (animatePageChanges()) {
+                    pagerState.springAnimateToPage(targetIndex)
+                } else {
+                    pagerState.scrollToPage(targetIndex)
+                }
+            } finally {
+                if (navJob == myJob) {
+                    isNavigating = false
+                    if (pagerState.currentPage != targetIndex) {
+                        selectedPage = pagerState.currentPage
+                    }
+                }
+            }
+        }
+    }
+
+    fun syncPage() {
+        if (!isNavigating && selectedPage != pagerState.currentPage) {
+            selectedPage = pagerState.currentPage
+        }
+    }
 }
 
 /**
@@ -50,9 +127,13 @@ private enum class CompactTab(val label: String) {
 @Composable
 public fun KanvasSvgExampleApp(
     modifier: Modifier = Modifier,
+    initialColorMode: Int = 0,
+    onColorModeChange: ((Int) -> Unit)? = null,
 ) {
     KanvasSvgExampleAppInternal(
         modifier = modifier,
+        initialColorMode = initialColorMode,
+        onColorModeChange = onColorModeChange,
         onOpenFile = null,
     )
 }
@@ -60,6 +141,8 @@ public fun KanvasSvgExampleApp(
 @Composable
 internal fun KanvasSvgExampleAppInternal(
     modifier: Modifier = Modifier,
+    initialColorMode: Int = 0,
+    onColorModeChange: ((Int) -> Unit)? = null,
     onOpenFile: (() -> PlaygroundSource?)? = null,
 ) {
     var activeSample by remember { mutableStateOf<SvgSample?>(SvgSampleCatalog.defaultSample) }
@@ -81,10 +164,16 @@ internal fun KanvasSvgExampleAppInternal(
             ),
         )
     }
-    var appDarkTheme by remember { mutableStateOf(false) }
+    var colorMode by remember { mutableStateOf(AppColorMode.fromCode(initialColorMode)) }
+    var blurEnabled by remember { mutableStateOf(true) }
     var snapshot by remember { mutableStateOf<PlaygroundRenderSnapshot?>(null) }
     var isRendering by remember { mutableStateOf(true) }
     val renderSession = remember { PlaygroundRenderSession() }
+    val currentOnColorModeChange by rememberUpdatedState(onColorModeChange)
+
+    LaunchedEffect(colorMode) {
+        currentOnColorModeChange?.invoke(colorMode.code)
+    }
 
     LaunchedEffect(
         source,
@@ -110,256 +199,104 @@ internal fun KanvasSvgExampleAppInternal(
         isRendering = false
     }
 
-    KanvasSvgPlaygroundContent(
-        samples = SvgSampleCatalog.samples,
-        activeSample = activeSample,
-        lastOpenedFileLabel = lastOpenedFile?.label,
-        originalSourceLabel = originalSource.label,
-        source = source,
-        config = config,
-        snapshot = snapshot,
-        isRendering = isRendering,
-        appDarkTheme = appDarkTheme,
-        onToggleAppTheme = { appDarkTheme = !appDarkTheme },
-        onSelectSample = { sample ->
-            val nextSource = PlaygroundSource.Text(label = sample.title, xml = sample.svg)
-            activeSample = sample
-            originalSource = nextSource
-            source = nextSource
-            config = config.copy(
-                inputMode = sample.defaultInput,
-                darkMode = sample.defaultDarkMode,
-                fragment = "",
-                additionalCss = "",
-            )
-        },
-        onSelectLocalFile = {
-            val local = lastOpenedFile
-            if (local != null) {
-                activeSample = null
-                originalSource = local
-                source = local
-                config = config.copy(
-                    fragment = "",
-                    additionalCss = "",
-                )
-            }
-        },
-        onXmlChange = { editedXml ->
-            val editedLabel = if (editedXml == (originalSource as? PlaygroundSource.Text)?.xml) {
-                originalSource.label
-            } else {
-                "${originalSource.label} (edited)"
-            }
-            source = PlaygroundSource.Text(label = editedLabel, xml = editedXml)
-        },
-        onResetSample = {
-            source = originalSource
-            config = config.copy(
-                inputMode = activeSample?.defaultInput ?: SvgInput.Static,
-                darkMode = activeSample?.defaultDarkMode ?: false,
-                viewportWidthText = "",
-                viewportHeightText = "",
-                fragment = "",
-                additionalCss = "",
-            )
-        },
-        onConfigChange = { config = it },
-        onOpenFile = onOpenFile?.let { loader ->
-            {
-                val loaded = loader()
-                if (loaded != null) {
-                    activeSample = null
-                    lastOpenedFile = loaded
-                    originalSource = loaded
-                    source = loaded
-                    config = config.copy(
-                        fragment = "",
-                        additionalCss = "",
-                    )
-                }
-            }
-        },
-        modifier = modifier,
-    )
-}
+    fun selectLocalSource(local: PlaygroundSource) {
+        activeSample = null
+        originalSource = local
+        source = local
+        config = config.copy(
+            fragment = "",
+            additionalCss = "",
+        )
+    }
 
-@Composable
-internal fun KanvasSvgPlaygroundContent(
-    samples: List<SvgSample>,
-    activeSample: SvgSample?,
-    lastOpenedFileLabel: String?,
-    originalSourceLabel: String,
-    source: PlaygroundSource,
-    config: PlaygroundRenderConfig,
-    snapshot: PlaygroundRenderSnapshot?,
-    isRendering: Boolean,
-    appDarkTheme: Boolean,
-    onToggleAppTheme: () -> Unit,
-    onSelectSample: (SvgSample) -> Unit,
-    onSelectLocalFile: () -> Unit,
-    onXmlChange: (String) -> Unit,
-    onResetSample: () -> Unit,
-    onConfigChange: (PlaygroundRenderConfig) -> Unit,
-    onOpenFile: (() -> Unit)?,
-    modifier: Modifier = Modifier,
-) {
-    val palette = if (appDarkTheme) darkPlaygroundPalette else lightPlaygroundPalette
-    var wideInspectorTab by remember { mutableStateOf(InspectorTab.Options) }
-    var compactTab by remember { mutableStateOf(CompactTab.Preview) }
+    val openFileAction: (() -> Unit)? = onOpenFile?.let { loader ->
+        {
+            val loaded = loader()
+            if (loaded != null) {
+                lastOpenedFile = loaded
+                selectLocalSource(loaded)
+            }
+        }
+    }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(palette.background),
+    val resetSample: () -> Unit = {
+        source = originalSource
+        config = config.copy(
+            inputMode = activeSample?.defaultInput ?: SvgInput.Static,
+            darkMode = activeSample?.defaultDarkMode ?: false,
+            viewportWidthText = "",
+            viewportHeightText = "",
+            fragment = "",
+            additionalCss = "",
+        )
+    }
+
+    PlaygroundTheme(
+        colorMode = colorMode,
+        blurEnabled = blurEnabled,
     ) {
-        PlaygroundHeader(
-            subtitle = activeSample?.description ?: "Local file: $originalSourceLabel",
-            appDarkTheme = appDarkTheme,
-            palette = palette,
-            onToggleAppTheme = onToggleAppTheme,
-            onOpenFile = onOpenFile,
-        )
-
-        SampleBar(
-            samples = samples,
-            activeSample = activeSample,
-            localFileLabel = lastOpenedFileLabel,
-            palette = palette,
-            onSelectSample = onSelectSample,
-            onSelectLocalFile = onSelectLocalFile,
-        )
-
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .padding(12.dp),
+        // Root Scaffold hosts glass popups above PageBackdropBox to avoid self-sampling.
+        Scaffold(
+            modifier = modifier.fillMaxSize(),
+            containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets(0),
         ) {
-            val isWide = maxWidth >= 860.dp
-            if (isWide) {
-                Row(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1.25f)
-                            .fillMaxHeight(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        SvgPreviewStage(
+            PageBackdropBox(modifier = Modifier.fillMaxSize()) {
+                KanvasSvgPlaygroundShell { tab, bottomInnerPadding ->
+                    when (tab) {
+                        PlaygroundTab.Preview -> PreviewScreen(
+                            samples = SvgSampleCatalog.samples,
+                            activeSample = activeSample,
+                            localFileLabel = lastOpenedFile?.label,
+                            originalSourceLabel = originalSource.label,
+                            config = config,
                             snapshot = snapshot,
                             isRendering = isRendering,
-                            config = config,
-                            palette = palette,
-                            onBackgroundChange = { onConfigChange(config.copy(previewBackground = it)) },
-                            onZoomModeChange = { onConfigChange(config.copy(zoomMode = it)) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                        )
-                        MetadataStrip(
-                            snapshot = snapshot,
-                            palette = palette,
-                        )
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .weight(0.95f)
-                            .fillMaxHeight(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            InspectorTab.entries.forEach { tab ->
-                                PlaygroundChip(
-                                    label = tab.label,
-                                    selected = wideInspectorTab == tab,
-                                    palette = palette,
-                                    onClick = { wideInspectorTab = tab },
+                            bottomInnerPadding = bottomInnerPadding,
+                            onSelectSample = { sample ->
+                                val nextSource = PlaygroundSource.Text(label = sample.title, xml = sample.svg)
+                                activeSample = sample
+                                originalSource = nextSource
+                                source = nextSource
+                                config = config.copy(
+                                    inputMode = sample.defaultInput,
+                                    darkMode = sample.defaultDarkMode,
+                                    fragment = "",
+                                    additionalCss = "",
                                 )
-                            }
-                        }
+                            },
+                            onSelectLocalFile = { lastOpenedFile?.let(::selectLocalSource) },
+                            onConfigChange = { config = it },
+                            onOpenFile = openFileAction,
+                        )
 
-                        when (wideInspectorTab) {
-                            InspectorTab.Options -> RenderOptionsPanel(
-                                config = config,
-                                activeSample = activeSample,
-                                palette = palette,
-                                onConfigChange = onConfigChange,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f),
-                            )
-
-                            InspectorTab.Source -> SourceEditorPanel(
-                                source = source,
-                                palette = palette,
-                                onXmlChange = onXmlChange,
-                                onResetSample = onResetSample,
-                                onOpenFile = onOpenFile,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f),
-                            )
-                        }
-                    }
-                }
-            } else {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CompactTab.entries.forEach { tab ->
-                            PlaygroundChip(
-                                label = tab.label,
-                                selected = compactTab == tab,
-                                palette = palette,
-                                onClick = { compactTab = tab },
-                            )
-                        }
-                    }
-
-                    when (compactTab) {
-                        CompactTab.Preview -> {
-                            SvgPreviewStage(
-                                snapshot = snapshot,
-                                isRendering = isRendering,
-                                config = config,
-                                palette = palette,
-                                onBackgroundChange = { onConfigChange(config.copy(previewBackground = it)) },
-                                onZoomModeChange = { onConfigChange(config.copy(zoomMode = it)) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f),
-                            )
-                            MetadataStrip(
-                                snapshot = snapshot,
-                                palette = palette,
-                            )
-                        }
-
-                        CompactTab.Options -> RenderOptionsPanel(
+                        PlaygroundTab.Options -> OptionsScreen(
                             config = config,
                             activeSample = activeSample,
-                            palette = palette,
-                            onConfigChange = onConfigChange,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
+                            sourceLabel = originalSource.label,
+                            colorMode = colorMode,
+                            blurEnabled = blurEnabled,
+                            bottomInnerPadding = bottomInnerPadding,
+                            onConfigChange = { config = it },
+                            onColorModeChange = { colorMode = it },
+                            onBlurEnabledChange = { blurEnabled = it },
+                            onResetSample = resetSample,
                         )
 
-                        CompactTab.Source -> SourceEditorPanel(
+                        PlaygroundTab.Source -> SourceScreen(
                             source = source,
-                            palette = palette,
-                            onXmlChange = onXmlChange,
-                            onResetSample = onResetSample,
-                            onOpenFile = onOpenFile,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
+                            snapshot = snapshot,
+                            bottomInnerPadding = bottomInnerPadding,
+                            onXmlChange = { editedXml ->
+                                val editedLabel = if (editedXml == (originalSource as? PlaygroundSource.Text)?.xml) {
+                                    originalSource.label
+                                } else {
+                                    "${originalSource.label} (edited)"
+                                }
+                                source = PlaygroundSource.Text(label = editedLabel, xml = editedXml)
+                            },
+                            onResetSample = resetSample,
+                            onOpenFile = openFileAction,
                         )
                     }
                 }
@@ -369,106 +306,173 @@ internal fun KanvasSvgPlaygroundContent(
 }
 
 @Composable
-private fun PlaygroundHeader(
-    subtitle: String,
-    appDarkTheme: Boolean,
-    palette: PlaygroundPalette,
-    onToggleAppTheme: () -> Unit,
-    onOpenFile: (() -> Unit)?,
+private fun KanvasSvgPlaygroundShell(
+    modifier: Modifier = Modifier,
+    pageContent: @Composable (tab: PlaygroundTab, bottomInnerPadding: Dp) -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(palette.surface)
-            .border(width = 1.dp, color = palette.border, shape = RoundedCornerShape(0.dp))
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            BasicText(
-                text = "KanvasSVG Playground",
-                style = TextStyle(
-                    color = palette.textPrimary,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                ),
-            )
-            BasicText(
-                text = subtitle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = TextStyle(
-                    color = palette.textMuted,
-                    fontSize = 12.sp,
-                ),
+    val pagerState = rememberPagerState(pageCount = { PlaygroundTab.entries.size })
+    val scope = rememberCoroutineScope()
+    val navigationItems = remember {
+        PlaygroundTab.entries.map { tab ->
+            GlassNavigationItem(
+                icon = tab.iconProvider(),
+                label = tab.label,
+                contentDescription = tab.label,
             )
         }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (onOpenFile != null) {
-                PlaygroundActionButton(
-                    label = "Open File…",
-                    palette = palette,
-                    emphasized = true,
-                    onClick = onOpenFile,
-                )
-            }
-            PlaygroundActionButton(
-                label = if (appDarkTheme) "UI: Dark" else "UI: Light",
-                palette = palette,
-                onClick = onToggleAppTheme,
+    }
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val isWideScreen = maxWidth >= 600.dp
+        val railState = if (isWideScreen) {
+            rememberGlassNavigationRailState(initialExpanded = maxWidth >= 900.dp)
+        } else {
+            null
+        }
+        val currentRailState by rememberUpdatedState(railState)
+        val mainPagerState = remember(pagerState, scope) {
+            PlaygroundPagerState(
+                pagerState = pagerState,
+                coroutineScope = scope,
+                animatePageChanges = { currentRailState?.expanded != true },
             )
+        }
+        LaunchedEffect(mainPagerState, pagerState) {
+            snapshotFlow { pagerState.currentPage }.collect {
+                mainPagerState.syncPage()
+            }
+        }
+
+        CompositionLocalProvider(LocalIsWideScreen provides isWideScreen) {
+            if (railState != null) {
+                val railBackdrop = rememberBlurBackdrop()
+                val expandedWidth = GlassNavigationRailDefaults.Margin + GlassNavigationRailDefaults.ExpandedWidth
+                val startInsetProvider: () -> Dp = remember(railState, expandedWidth) {
+                    { expandedWidth * railState.progress }
+                }
+                val titleAlphaProvider: () -> Float = remember(railState) {
+                    { railState.progress }
+                }
+                val centerObstructionStartProvider: () -> Dp = remember(railState) {
+                    {
+                        if (!railState.expanded && railState.collapsedWidth > 0.dp) {
+                            railState.collapsedStart
+                        } else {
+                            Dp.Unspecified
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(modifier = Modifier.fillMaxSize().optionalLayerBackdrop(railBackdrop)) {
+                        CompositionLocalProvider(
+                            LocalTopBarStartInset provides startInsetProvider,
+                            LocalTopAppBarTitleAlpha provides titleAlphaProvider,
+                            LocalTopAppBarCenterObstructionStart provides centerObstructionStartProvider,
+                        ) {
+                            PlaygroundPager(
+                                pagerState = pagerState,
+                                bottomInnerPadding = 0.dp,
+                                pageContent = pageContent,
+                            )
+                        }
+                    }
+
+                    GlassNavigationRail(
+                        items = navigationItems,
+                        selectedIndex = mainPagerState.selectedPage,
+                        onSelect = mainPagerState::animateToPage,
+                        backdrop = railBackdrop,
+                        state = railState,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            } else {
+                val bottomBarBackdrop = rememberBlurBackdrop()
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    popupHost = { },
+                    bottomBar = {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .pointerInput(Unit) { detectTapGestures { } },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            GlassNavigationBar(
+                                items = navigationItems,
+                                selectedIndex = mainPagerState.selectedPage,
+                                onSelect = mainPagerState::animateToPage,
+                                backdrop = bottomBarBackdrop,
+                                modifier = Modifier
+                                    .padding(horizontal = 24.dp)
+                                    .widthIn(max = 400.dp),
+                            )
+                        }
+                    },
+                ) { innerPadding ->
+                    Box(modifier = Modifier.fillMaxSize().optionalLayerBackdrop(bottomBarBackdrop)) {
+                        PlaygroundPager(
+                            pagerState = pagerState,
+                            bottomInnerPadding = innerPadding.calculateBottomPadding(),
+                            pageContent = pageContent,
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun SampleBar(
-    samples: List<SvgSample>,
-    activeSample: SvgSample?,
-    localFileLabel: String?,
-    palette: PlaygroundPalette,
-    onSelectSample: (SvgSample) -> Unit,
-    onSelectLocalFile: () -> Unit,
+private fun PlaygroundPager(
+    pagerState: PagerState,
+    bottomInnerPadding: Dp,
+    pageContent: @Composable (tab: PlaygroundTab, bottomInnerPadding: Dp) -> Unit,
 ) {
-    val scrollState = rememberScrollState()
-    LaunchedEffect(activeSample, localFileLabel) {
-        if (activeSample == null && localFileLabel != null) {
-            scrollState.scrollTo(0)
-        }
+    val flingBehavior = PagerDefaults.flingBehavior(
+        state = pagerState,
+        snapAnimationSpec = PagerNavigationSpringSpec,
+    )
+    val stageTouchGuard = remember(pagerState) {
+        StageTouchGuardState(
+            isPreviewActive = {
+                pagerState.currentPage == PlaygroundTab.Preview.ordinal && !pagerState.isScrollInProgress
+            },
+        )
     }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(palette.surfaceElevated)
-            .horizontalScroll(scrollState)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        SectionLabel("SAMPLES", palette, modifier = Modifier.padding(end = 4.dp))
-        if (localFileLabel != null) {
-            PlaygroundChip(
-                label = "File: $localFileLabel",
-                selected = activeSample == null,
-                palette = palette,
-                onClick = onSelectLocalFile,
-                modifier = Modifier.widthIn(max = 220.dp),
-            )
-        }
-        samples.forEach { sample ->
-            PlaygroundChip(
-                label = sample.title,
-                selected = sample.id == activeSample?.id,
-                palette = palette,
-                onClick = { onSelectSample(sample) },
-            )
+
+    CompositionLocalProvider(LocalStageTouchGuard provides stageTouchGuard) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { stageTouchGuard.guardCoordinates = it }
+                .pointerInput(stageTouchGuard) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        if (!stageTouchGuard.shouldProtect(down.position)) return@awaitEachGesture
+                        down.consume()
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.changes.none { it.pressed }) break
+                            event.changes.forEach { it.consume() }
+                        }
+                    }
+                },
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pagerGestureOverride(pagerState, flingBehavior),
+                userScrollEnabled = false,
+                beyondViewportPageCount = 1,
+                flingBehavior = flingBehavior,
+                pageNestedScrollConnection = PagerGestureNestedScrollConnection,
+                overscrollEffect = null,
+            ) { page ->
+                pageContent(PlaygroundTab.entries[page], bottomInnerPadding)
+            }
         }
     }
 }

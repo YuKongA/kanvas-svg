@@ -27,7 +27,7 @@ internal object SvgSampleCatalog {
             category = "Painting",
             description = "Linear and radial gradients, cubic Bezier paths, dashed strokes, and alpha layering.",
             suggestedCssPresets = listOf(
-                CssPreset("Warm accent", ".accent-ring { stroke: #f59e0b; }"),
+                CssPreset("Warm Accent", ".accent-ring { stroke: #f59e0b; }"),
                 CssPreset("Wireframe", "path, circle { fill-opacity: 0.15; stroke: #38bdf8; stroke-width: 2; }"),
             ),
             svg = """
@@ -70,8 +70,8 @@ internal object SvgSampleCatalog {
             category = "Styling",
             description = "Responds to prefers-color-scheme media queries and CSS custom properties when toggling Dark Mode.",
             suggestedCssPresets = listOf(
-                CssPreset("Force emerald", ":root { --accent: #10b981; --accent-soft: #064e3b; }"),
-                CssPreset("High contrast", ".card { stroke-width: 4; }"),
+                CssPreset("Force Emerald", ":root { --accent: #10b981; --accent-soft: #064e3b; }"),
+                CssPreset("High Contrast", ".card { stroke-width: 4; }"),
             ),
             svg = """
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 220" width="360" height="220">
@@ -110,8 +110,8 @@ internal object SvgSampleCatalog {
                   <circle cx="84" cy="84" r="30" fill="var(--celestial)"/>
                   <circle cx="98" cy="74" r="24" fill="var(--sky)" opacity="0.28"/>
                   <text class="title" x="160" y="66">Adaptive Theme</text>
-                  <text class="sub" x="160" y="92">Toggle "SVG Dark Mode" in</text>
-                  <text class="sub" x="160" y="112">Render Options to test CSS.</text>
+                  <text class="sub" x="160" y="92">Toggle "SVG Dark Mode" below</text>
+                  <text class="sub" x="160" y="112">the preview to test CSS.</text>
                   <rect class="chip" x="160" y="132" width="168" height="30" rx="15"/>
                   <text class="chip-text" x="244" y="151" text-anchor="middle">prefers-color-scheme</text>
                   <line x1="28" y1="176" x2="332" y2="176" stroke="var(--border)" stroke-width="1.5"/>

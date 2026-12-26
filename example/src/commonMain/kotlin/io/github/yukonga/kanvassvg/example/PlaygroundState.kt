@@ -73,12 +73,12 @@ internal fun parseViewportInput(widthText: String, heightText: String): Viewport
     val trimmedH = heightText.trim()
     if (trimmedW.isEmpty() && trimmedH.isEmpty()) return ViewportParseResult.None
     if (trimmedW.isEmpty() || trimmedH.isEmpty()) {
-        return ViewportParseResult.Invalid("Specify both width and height for an explicit viewport.")
+        return ViewportParseResult.Invalid("Enter both width and height.")
     }
     val w = trimmedW.toIntOrNull()
     val h = trimmedH.toIntOrNull()
     if (w == null || h == null || w <= 0 || h <= 0) {
-        return ViewportParseResult.Invalid("Viewport width and height must be positive integers.")
+        return ViewportParseResult.Invalid("Use positive integers for width and height.")
     }
     return ViewportParseResult.Valid(SvgSize(w, h))
 }

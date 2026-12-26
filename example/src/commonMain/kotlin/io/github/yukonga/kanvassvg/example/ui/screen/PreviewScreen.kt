@@ -1,0 +1,1237 @@
+package io.github.yukonga.kanvassvg.example.ui.screen
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.yukonga.kanvassvg.SvgResult
+import io.github.yukonga.kanvassvg.example.PlaygroundRenderConfig
+import io.github.yukonga.kanvassvg.example.PlaygroundRenderSnapshot
+import io.github.yukonga.kanvassvg.example.PreviewBackground
+import io.github.yukonga.kanvassvg.example.SvgSample
+import io.github.yukonga.kanvassvg.example.ZoomMode
+import io.github.yukonga.kanvassvg.example.formatMetricFloat
+import io.github.yukonga.kanvassvg.example.formatOneDecimal
+import io.github.yukonga.kanvassvg.example.ui.component.AdaptivePlaygroundTopBar
+import io.github.yukonga.kanvassvg.example.ui.component.BadgeLabel
+import io.github.yukonga.kanvassvg.example.ui.component.GlassActionIconButton
+import io.github.yukonga.kanvassvg.example.ui.component.LocalCardHorizontalPadding
+import io.github.yukonga.kanvassvg.example.ui.component.LocalStageTouchGuard
+import io.github.yukonga.kanvassvg.example.ui.component.PlaygroundSymbols
+import io.github.yukonga.kanvassvg.example.ui.component.StageTouchGuardState
+import io.github.yukonga.kanvassvg.example.ui.component.StatusBadge
+import io.github.yukonga.kanvassvg.example.ui.component.TwoColumnEndTitleMargin
+import io.github.yukonga.kanvassvg.example.ui.component.TwoColumnRow
+import io.github.yukonga.kanvassvg.example.ui.component.playgroundScrollColumn
+import io.github.yukonga.kanvassvg.example.ui.component.rememberIsTwoColumn
+import io.github.yukonga.kanvassvg.example.ui.component.rememberScreenContentPadding
+import io.github.yukonga.kanvassvg.example.ui.theme.LocalAppDarkMode
+import io.github.yukonga.kanvassvg.example.ui.theme.LocalPageBackdrop
+import io.github.yukonga.kanvassvg.example.ui.theme.PlaygroundStatusColors
+import io.github.yukonga.kanvassvg.example.ui.theme.rememberBlurBackdrop
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
+import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.TabRowDefaults
+import top.yukonga.miuix.kmp.basic.TabRowWithContour
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.glass.GlassBottomSheet
+import top.yukonga.miuix.kmp.glass.GlassCard
+import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.preference.RadioButtonLocation
+import top.yukonga.miuix.kmp.preference.RadioButtonPreference
+import top.yukonga.miuix.kmp.preference.SwitchPreference
+import top.yukonga.miuix.kmp.squircle.squircleBackground
+import top.yukonga.miuix.kmp.squircle.squircleBorder
+import top.yukonga.miuix.kmp.squircle.squircleClip
+import top.yukonga.miuix.kmp.squircle.squircleSurface
+import top.yukonga.miuix.kmp.theme.LocalDismissState
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlin.math.abs
+
+private val CardInsidePadding = PaddingValues(16.dp)
+private val StageControlsPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+private val ResetPillFadeIn = fadeIn(tween(160))
+private val ResetPillFadeOut = fadeOut(tween(160))
+private val StatusColorAnimSpec = tween<Color>(220)
+private val PipelineRatioAnimSpec = tween<Float>(420)
+
+@Composable
+internal fun PreviewScreen(
+    samples: List<SvgSample>,
+    activeSample: SvgSample?,
+    localFileLabel: String?,
+    originalSourceLabel: String,
+    config: PlaygroundRenderConfig,
+    snapshot: PlaygroundRenderSnapshot?,
+    isRendering: Boolean,
+    bottomInnerPadding: Dp,
+    onSelectSample: (SvgSample) -> Unit,
+    onSelectLocalFile: () -> Unit,
+    onConfigChange: (PlaygroundRenderConfig) -> Unit,
+    onOpenFile: (() -> Unit)?,
+) {
+    val scrollBehavior = MiuixScrollBehavior()
+    val backdrop = rememberBlurBackdrop()
+    var showSampleSheet by rememberSaveable { mutableStateOf(false) }
+    val activeSampleKey = activeSample?.id ?: "local:${localFileLabel ?: originalSourceLabel}"
+    val stageTouchGuard = LocalStageTouchGuard.current
+    val density = LocalDensity.current
+
+    SideEffect {
+        stageTouchGuard?.isSheetOpen = showSampleSheet
+        stageTouchGuard?.density = density
+    }
+
+    Scaffold(
+        topBar = {
+            AdaptivePlaygroundTopBar(
+                title = "KanvasSVG",
+                subtitle = activeSample?.title ?: originalSourceLabel,
+                backdrop = backdrop,
+                scrollBehavior = scrollBehavior,
+                actions = {
+                    if (onOpenFile != null) {
+                        GlassActionIconButton(
+                            icon = PlaygroundSymbols.OpenFile,
+                            contentDescription = "Open SVG or SVGZ",
+                            onClick = onOpenFile,
+                        )
+                    }
+                },
+            )
+        },
+        popupHost = { },
+    ) { innerPadding ->
+        SideEffect {
+            stageTouchGuard?.topBarPadding = innerPadding
+        }
+        val contentPadding = rememberScreenContentPadding(
+            innerPadding = innerPadding,
+            outerBottomPadding = bottomInnerPadding,
+            extraTop = 12.dp,
+        )
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { stageTouchGuard?.contentCoordinates = it },
+        ) {
+            val isTwoColumn = rememberIsTwoColumn(maxWidth)
+            LazyColumn(
+                modifier = Modifier.playgroundScrollColumn(backdrop, scrollBehavior),
+                contentPadding = contentPadding,
+                overscrollEffect = null,
+            ) {
+                if (isTwoColumn) {
+                    item(key = "preview_dashboard") {
+                        TwoColumnRow(
+                            startWeight = 1.15f,
+                            endWeight = 1f,
+                            modifier = Modifier.padding(bottom = 12.dp),
+                            startContent = {
+                                SvgHeroStageSection(
+                                    sampleKey = activeSampleKey,
+                                    snapshot = snapshot,
+                                    isRendering = isRendering,
+                                    previewBackground = config.previewBackground,
+                                    zoomMode = config.zoomMode,
+                                    stageHeight = 380.dp,
+                                    onBackgroundChange = { onConfigChange(config.copy(previewBackground = it)) },
+                                    onZoomModeChange = { onConfigChange(config.copy(zoomMode = it)) },
+                                    bottomPadding = 0.dp,
+                                )
+                            },
+                            endContent = {
+                                DocumentControlCard(
+                                    activeSample = activeSample,
+                                    localFileLabel = localFileLabel,
+                                    originalSourceLabel = originalSourceLabel,
+                                    darkMode = config.darkMode,
+                                    onOpenSamplePicker = { showSampleSheet = true },
+                                    onDarkModeChange = { onConfigChange(config.copy(darkMode = it)) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(LocalCardHorizontalPadding.current)
+                                        .padding(bottom = 6.dp),
+                                )
+                                SmallTitle(
+                                    text = "Metrics",
+                                    insideMargin = TwoColumnEndTitleMargin,
+                                )
+                                RenderStatusCard(
+                                    snapshot = snapshot,
+                                    inputModeLabel = config.inputMode.name,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(LocalCardHorizontalPadding.current),
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                TelemetrySection(
+                                    snapshot = snapshot,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(LocalCardHorizontalPadding.current),
+                                )
+                            },
+                        )
+                    }
+                } else {
+                    item(key = "hero_stage") {
+                        SvgHeroStageSection(
+                            sampleKey = activeSampleKey,
+                            snapshot = snapshot,
+                            isRendering = isRendering,
+                            previewBackground = config.previewBackground,
+                            zoomMode = config.zoomMode,
+                            stageHeight = 256.dp,
+                            onBackgroundChange = { onConfigChange(config.copy(previewBackground = it)) },
+                            onZoomModeChange = { onConfigChange(config.copy(zoomMode = it)) },
+                            bottomPadding = 6.dp,
+                        )
+                    }
+
+                    item(key = "sample_title") {
+                        SmallTitle(text = "Sample")
+                    }
+
+                    item(key = "sample_card") {
+                        DocumentControlCard(
+                            activeSample = activeSample,
+                            localFileLabel = localFileLabel,
+                            originalSourceLabel = originalSourceLabel,
+                            darkMode = config.darkMode,
+                            onOpenSamplePicker = { showSampleSheet = true },
+                            onDarkModeChange = { onConfigChange(config.copy(darkMode = it)) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(LocalCardHorizontalPadding.current)
+                                .padding(bottom = 6.dp),
+                        )
+                    }
+
+                    item(key = "status_title") {
+                        SmallTitle(text = "Metrics")
+                    }
+
+                    item(key = "status_hero") {
+                        RenderStatusCard(
+                            snapshot = snapshot,
+                            inputModeLabel = config.inputMode.name,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(LocalCardHorizontalPadding.current),
+                        )
+                    }
+
+                    item(key = "telemetry_spacer") {
+                        Spacer(Modifier.height(12.dp))
+                    }
+
+                    item(key = "telemetry_card") {
+                        TelemetrySection(
+                            snapshot = snapshot,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(LocalCardHorizontalPadding.current)
+                                .padding(bottom = 12.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    SamplePickerSheet(
+        show = showSampleSheet,
+        samples = samples,
+        activeSample = activeSample,
+        localFileLabel = localFileLabel,
+        onSelectSample = { sample ->
+            onSelectSample(sample)
+            showSampleSheet = false
+        },
+        onSelectLocalFile = {
+            onSelectLocalFile()
+            showSampleSheet = false
+        },
+        onDismiss = { showSampleSheet = false },
+    )
+}
+
+@Composable
+private fun DocumentControlCard(
+    activeSample: SvgSample?,
+    localFileLabel: String?,
+    originalSourceLabel: String,
+    darkMode: Boolean,
+    onOpenSamplePicker: () -> Unit,
+    onDarkModeChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val sampleTitle = activeSample?.title ?: localFileLabel ?: originalSourceLabel
+    val sampleSummary = activeSample?.description ?: "Local SVG or SVGZ file"
+    val categoryBadge = activeSample?.category ?: "Local"
+
+    Card(modifier = modifier) {
+        ArrowPreference(
+            title = sampleTitle,
+            summary = sampleSummary,
+            endActions = { BadgeLabel(categoryBadge) },
+            onClick = onOpenSamplePicker,
+        )
+        SwitchPreference(
+            title = "SVG Dark Mode",
+            summary = "Match prefers-color-scheme: dark",
+            checked = darkMode,
+            onCheckedChange = onDarkModeChange,
+        )
+    }
+}
+
+@Composable
+private fun SamplePickerSheet(
+    show: Boolean,
+    samples: List<SvgSample>,
+    activeSample: SvgSample?,
+    localFileLabel: String?,
+    onSelectSample: (SvgSample) -> Unit,
+    onSelectLocalFile: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    GlassBottomSheet(
+        show = show,
+        backdrop = LocalPageBackdrop.current,
+        progressiveBlur = true,
+        title = "Samples",
+        onDismissRequest = onDismiss,
+        endAction = {
+            val dismiss = LocalDismissState.current
+            GlassActionIconButton(
+                icon = PlaygroundSymbols.Close,
+                contentDescription = "Close samples",
+                onClick = { dismiss?.invoke() },
+            )
+        },
+    ) { innerPadding ->
+        val systemBars = WindowInsets.systemBars
+        val displayCutout = WindowInsets.displayCutout
+        val bottomSafeInsets = remember(systemBars, displayCutout) {
+            systemBars.union(displayCutout).only(WindowInsetsSides.Bottom)
+        }
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(bottomSafeInsets),
+            contentPadding = PaddingValues(
+                top = innerPadding.calculateTopPadding(),
+                bottom = 12.dp,
+            ),
+        ) {
+            item(key = "sample_list_card") {
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    if (localFileLabel != null) {
+                        RadioButtonPreference(
+                            title = localFileLabel,
+                            summary = "Local SVG or SVGZ file",
+                            selected = activeSample == null,
+                            radioButtonLocation = RadioButtonLocation.End,
+                            endActions = { BadgeLabel("Local") },
+                            onClick = onSelectLocalFile,
+                        )
+                    }
+                    samples.forEach { sample ->
+                        RadioButtonPreference(
+                            title = sample.title,
+                            summary = sample.description,
+                            selected = sample.id == activeSample?.id,
+                            radioButtonLocation = RadioButtonLocation.End,
+                            endActions = { BadgeLabel(sample.category) },
+                            onClick = { onSelectSample(sample) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SvgHeroStageSection(
+    sampleKey: String,
+    snapshot: PlaygroundRenderSnapshot?,
+    isRendering: Boolean,
+    previewBackground: PreviewBackground,
+    zoomMode: ZoomMode,
+    stageHeight: Dp,
+    onBackgroundChange: (PreviewBackground) -> Unit,
+    onZoomModeChange: (ZoomMode) -> Unit,
+    bottomPadding: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val backgroundLabels = remember { PreviewBackground.entries.map { it.label } }
+    val zoomLabels = remember { ZoomMode.entries.map { it.label } }
+    val stageBorderColor = MiuixTheme.colorScheme.outline.copy(alpha = 0.25f)
+    var interactiveScale by remember { mutableFloatStateOf(1f) }
+    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    val currentZoomMode by rememberUpdatedState(zoomMode)
+    val hasRaster = snapshot?.raster != null && snapshot.failure == null
+    val currentHasRaster by rememberUpdatedState(hasRaster)
+    val stageTouchGuard = LocalStageTouchGuard.current
+
+    LaunchedEffect(sampleKey, zoomMode) {
+        interactiveScale = 1f
+        panOffset = Offset.Zero
+    }
+
+    DisposableEffect(stageTouchGuard) {
+        onDispose {
+            stageTouchGuard?.stageCoordinates = null
+            stageTouchGuard?.resetButtonCoordinates = null
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(LocalCardHorizontalPadding.current)
+            .padding(bottom = bottomPadding),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(stageHeight)
+                .squircleClip(16.dp)
+                .squircleBorder(1.dp, stageBorderColor, 16.dp)
+                .onGloballyPositioned { stageTouchGuard?.stageCoordinates = it }
+                .pointerInput(Unit) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    val doubleTapTimeout = viewConfiguration.doubleTapTimeoutMillis
+                    var lastTapTimeMs = 0L
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var totalDrag = 0f
+                        var multiTouchSeen = false
+                        var lastUpTime = down.uptimeMillis
+
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            var pressedCount = 0
+                            for (i in event.changes.indices) {
+                                if (event.changes[i].pressed) pressedCount++
+                            }
+                            if (pressedCount == 0) {
+                                event.changes.lastOrNull()?.let { lastUpTime = it.uptimeMillis }
+                                break
+                            }
+                            if (pressedCount > 1) {
+                                multiTouchSeen = true
+                            }
+
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            val centroid = event.calculateCentroid(useCurrent = false)
+                            totalDrag += panChange.getDistance()
+
+                            if (currentHasRaster && (zoomChange != 1f || panChange != Offset.Zero)) {
+                                val prevScale = interactiveScale
+                                val nextScale = (prevScale * zoomChange).coerceIn(0.5f, 6f)
+                                val center = Offset(size.width / 2f, size.height / 2f)
+                                val rawOffset = if (zoomChange != 1f && centroid != Offset.Unspecified) {
+                                    val focal = centroid - center
+                                    val ratio = nextScale / prevScale
+                                    (panOffset - focal) * ratio + focal + panChange
+                                } else {
+                                    panOffset + panChange
+                                }
+                                val modeMultiplier = when (currentZoomMode) {
+                                    ZoomMode.Fit -> 1f
+                                    ZoomMode.Actual100 -> 1.25f
+                                    ZoomMode.Zoom200 -> 2.25f
+                                }
+                                val maxPanX = (size.width * 0.65f * nextScale * modeMultiplier).coerceAtLeast(size.width * 0.5f)
+                                val maxPanY = (size.height * 0.65f * nextScale * modeMultiplier).coerceAtLeast(size.height * 0.5f)
+                                interactiveScale = nextScale
+                                panOffset = Offset(
+                                    x = rawOffset.x.coerceIn(-maxPanX, maxPanX),
+                                    y = rawOffset.y.coerceIn(-maxPanY, maxPanY),
+                                )
+                            }
+
+                            for (i in event.changes.indices) {
+                                val change = event.changes[i]
+                                if (change.positionChanged() || multiTouchSeen) {
+                                    change.consume()
+                                }
+                            }
+                        }
+
+                        if (currentHasRaster && !multiTouchSeen && totalDrag < touchSlop) {
+                            if (lastUpTime - lastTapTimeMs <= doubleTapTimeout) {
+                                interactiveScale = 1f
+                                panOffset = Offset.Zero
+                                lastTapTimeMs = 0L
+                            } else {
+                                lastTapTimeMs = lastUpTime
+                            }
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            PreviewStageBackdrop(
+                background = previewBackground,
+                modifier = Modifier.fillMaxSize(),
+            )
+
+            val raster = snapshot?.raster
+            val failure = snapshot?.failure
+            when {
+                failure != null -> {
+                    StageFailureBox(
+                        failure = failure,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+
+                raster != null -> {
+                    val scaleFactor = when (zoomMode) {
+                        ZoomMode.Fit -> null
+                        ZoomMode.Actual100 -> 1f
+                        ZoomMode.Zoom200 -> 2f
+                    }
+                    val transformModifier = Modifier.graphicsLayer {
+                        translationX = panOffset.x
+                        translationY = panOffset.y
+                        scaleX = interactiveScale
+                        scaleY = interactiveScale
+                    }
+                    if (scaleFactor == null) {
+                        Image(
+                            bitmap = raster.bitmap,
+                            contentDescription = "Rendered SVG preview",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(16.dp)
+                                .then(transformModifier),
+                        )
+                    } else {
+                        Image(
+                            bitmap = raster.bitmap,
+                            contentDescription = "Rendered SVG preview",
+                            contentScale = ContentScale.FillBounds,
+                            modifier = Modifier
+                                .requiredSize(
+                                    width = (raster.width * scaleFactor).dp,
+                                    height = (raster.height * scaleFactor).dp,
+                                )
+                                .then(transformModifier),
+                        )
+                    }
+                }
+
+                else -> {
+                    Text(
+                        text = "Rendering preview…",
+                        fontSize = 13.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+            }
+
+            if (isRendering) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .squircleBackground(PlaygroundStatusColors.infoContainer(), 6.dp)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    CircularProgressIndicator(
+                        size = 11.dp,
+                        strokeWidth = 1.6.dp,
+                    )
+                    Text(
+                        text = "Rendering",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = PlaygroundStatusColors.infoContent(),
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            StageResetPill(
+                hasRaster = hasRaster,
+                scaleProvider = { interactiveScale },
+                panOffsetProvider = { panOffset },
+                stageTouchGuard = stageTouchGuard,
+                onReset = {
+                    interactiveScale = 1f
+                    panOffset = Offset.Zero
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(10.dp),
+            )
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            insideMargin = StageControlsPadding,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                StageControlRow(
+                    label = "Canvas",
+                    options = backgroundLabels,
+                    selectedIndex = previewBackground.ordinal,
+                    onSelect = { onBackgroundChange(PreviewBackground.entries[it]) },
+                )
+                StageControlRow(
+                    label = "Zoom",
+                    options = zoomLabels,
+                    selectedIndex = zoomMode.ordinal,
+                    onSelect = { index ->
+                        interactiveScale = 1f
+                        panOffset = Offset.Zero
+                        onZoomModeChange(ZoomMode.entries[index])
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StageResetPill(
+    hasRaster: Boolean,
+    scaleProvider: () -> Float,
+    panOffsetProvider: () -> Offset,
+    stageTouchGuard: StageTouchGuardState?,
+    onReset: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isTransformed by remember(hasRaster) {
+        derivedStateOf {
+            if (!hasRaster) {
+                false
+            } else {
+                val scale = scaleProvider()
+                val pan = panOffsetProvider()
+                abs(scale - 1f) > 0.02f || abs(pan.x) > 2f || abs(pan.y) > 2f
+            }
+        }
+    }
+    val label by remember {
+        derivedStateOf {
+            val scale = scaleProvider()
+            if (abs(scale - 1f) > 0.02f) {
+                "${formatOneDecimal(scale.toDouble())}× · Reset"
+            } else {
+                "Reset View"
+            }
+        }
+    }
+
+    AnimatedVisibility(
+        visible = isTransformed,
+        enter = ResetPillFadeIn,
+        exit = ResetPillFadeOut,
+        modifier = modifier,
+    ) {
+        DisposableEffect(stageTouchGuard) {
+            onDispose { stageTouchGuard?.resetButtonCoordinates = null }
+        }
+        Box(
+            modifier = Modifier
+                .onGloballyPositioned { stageTouchGuard?.resetButtonCoordinates = it }
+                .squircleSurface(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f), 8.dp)
+                .clickable(role = Role.Button, onClick = onReset)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MiuixTheme.colorScheme.onSurfaceContainer,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun StageControlRow(
+    label: String,
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier.widthIn(min = 48.dp),
+        )
+        TabRowWithContour(
+            tabs = options,
+            selectedTabIndex = selectedIndex,
+            onTabSelected = onSelect,
+            colors = TabRowDefaults.tabRowColors(),
+            height = 40.dp,
+            minWidth = 52.dp,
+            cornerRadius = 8.dp,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun PreviewStageBackdrop(
+    background: PreviewBackground,
+    modifier: Modifier = Modifier,
+) {
+    val isDark = LocalAppDarkMode.current
+    when (background) {
+        PreviewBackground.Light -> Box(modifier.background(Color(0xFFFFFFFF)))
+        PreviewBackground.Dark -> Box(modifier.background(Color(0xFF0E131D)))
+        PreviewBackground.Checkerboard -> {
+            val light = if (isDark) Color(0xFF202531) else Color(0xFFECEFF4)
+            val dark = if (isDark) Color(0xFF171B24) else Color(0xFFDCE2EC)
+            Spacer(
+                modifier = modifier.drawWithCache {
+                    val cellSize = 12.dp.toPx()
+                    val cols = (size.width / cellSize).toInt() + 1
+                    val rows = (size.height / cellSize).toInt() + 1
+                    val darkCells = Path().apply {
+                        for (row in 0 until rows) {
+                            for (col in 0 until cols) {
+                                if ((row + col) and 1 == 1) {
+                                    val left = col * cellSize
+                                    val top = row * cellSize
+                                    addRect(Rect(left, top, left + cellSize, top + cellSize))
+                                }
+                            }
+                        }
+                    }
+                    onDrawBehind {
+                        drawRect(color = light)
+                        drawPath(path = darkCells, color = dark)
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun StageFailureBox(
+    failure: SvgResult.Failure,
+    modifier: Modifier = Modifier,
+) {
+    val errorBg = PlaygroundStatusColors.errorContainer()
+    val errorFg = PlaygroundStatusColors.errorContent()
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .squircleBackground(MiuixTheme.colorScheme.surfaceContainer, 14.dp)
+            .squircleBorder(1.dp, errorFg.copy(alpha = 0.5f), 14.dp)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StatusBadge(
+                text = "Failure",
+                containerColor = errorBg,
+                contentColor = errorFg,
+            )
+            Text(
+                text = failure.reason.name,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.Monospace,
+                color = MiuixTheme.colorScheme.onSurfaceContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = failure.message ?: "Unable to render SVG.",
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
+    }
+}
+
+@Composable
+private fun RenderStatusCard(
+    snapshot: PlaygroundRenderSnapshot?,
+    inputModeLabel: String,
+    modifier: Modifier = Modifier,
+) {
+    val failure = snapshot?.failure
+    val targetContainer = if (failure != null) {
+        PlaygroundStatusColors.errorContainer()
+    } else {
+        MiuixTheme.colorScheme.surfaceContainer
+    }
+    val containerColor by animateColorAsState(
+        targetValue = targetContainer,
+        animationSpec = StatusColorAnimSpec,
+        label = "statusCardContainer",
+    )
+
+    Card(
+        modifier = modifier,
+        colors = CardDefaults.defaultColors(color = containerColor),
+        insideMargin = CardInsidePadding,
+    ) {
+        when {
+            failure != null -> {
+                val errorFg = PlaygroundStatusColors.errorContent()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .background(errorFg, CircleShape),
+                        )
+                        Text(
+                            text = failure.reason.name,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = errorFg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    StatusBadge(
+                        text = inputModeLabel,
+                        containerColor = errorFg.copy(alpha = 0.14f),
+                        contentColor = errorFg,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = failure.message ?: "Unable to render SVG.",
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = errorFg.copy(alpha = 0.9f),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            snapshot != null -> {
+                val parseColor = PlaygroundStatusColors.pipelineParse()
+                val renderColor = PlaygroundStatusColors.pipelineRender()
+                val totalMs = snapshot.parseDurationMs + snapshot.renderDurationMs
+                val targetParseRatio = if (totalMs > 0.0) {
+                    (snapshot.parseDurationMs / totalMs).toFloat().coerceIn(0f, 1f)
+                } else {
+                    0.5f
+                }
+                val animatedParseRatio by animateFloatAsState(
+                    targetValue = targetParseRatio,
+                    animationSpec = PipelineRatioAnimSpec,
+                    label = "pipelineParseRatio",
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .background(renderColor, CircleShape),
+                        )
+                        Text(
+                            text = "Timing",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.onSurface,
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (snapshot.reusedParsedDocument) {
+                            StatusBadge(
+                                text = "Cached",
+                                containerColor = PlaygroundStatusColors.successContainer(),
+                                contentColor = PlaygroundStatusColors.successContent(),
+                            )
+                        }
+                        BadgeLabel(inputModeLabel)
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    PipelineMetricColumn(
+                        label = "Parse",
+                        value = "${formatOneDecimal(snapshot.parseDurationMs)} ms",
+                        dotColor = parseColor,
+                        modifier = Modifier.weight(1f),
+                    )
+                    PipelineMetricColumn(
+                        label = "Render",
+                        value = "${formatOneDecimal(snapshot.renderDurationMs)} ms",
+                        dotColor = renderColor,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                val trackColor = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .drawBehind {
+                            val radius = CornerRadius(size.height / 2f, size.height / 2f)
+                            drawRoundRect(color = trackColor, cornerRadius = radius)
+                            if (totalMs <= 0.0) return@drawBehind
+                            val gapPx = 3.dp.toPx()
+                            val minSegPx = size.height
+                            val hasParse = snapshot.parseDurationMs > 0.0
+                            val hasRender = snapshot.renderDurationMs > 0.0
+                            when {
+                                hasParse && hasRender -> {
+                                    val available = (size.width - gapPx).coerceAtLeast(0f)
+                                    val parseWidth = (available * animatedParseRatio)
+                                        .coerceIn(minSegPx, (available - minSegPx).coerceAtLeast(minSegPx))
+                                    val renderStart = parseWidth + gapPx
+                                    val renderWidth = (size.width - renderStart).coerceAtLeast(0f)
+                                    drawRoundRect(
+                                        color = parseColor,
+                                        size = Size(parseWidth, size.height),
+                                        cornerRadius = radius,
+                                    )
+                                    if (renderWidth > 0f) {
+                                        drawRoundRect(
+                                            color = renderColor,
+                                            topLeft = Offset(renderStart, 0f),
+                                            size = Size(renderWidth, size.height),
+                                            cornerRadius = radius,
+                                        )
+                                    }
+                                }
+
+                                hasParse -> drawRoundRect(color = parseColor, cornerRadius = radius)
+                                hasRender -> drawRoundRect(color = renderColor, cornerRadius = radius)
+                            }
+                        },
+                )
+            }
+
+            else -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Timing",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onSurface,
+                    )
+                    BadgeLabel(inputModeLabel)
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Waiting for first render…",
+                    fontSize = 13.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PipelineMetricColumn(
+    label: String,
+    value: String,
+    dotColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .background(dotColor, CircleShape),
+            )
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                maxLines = 1,
+            )
+        }
+        Text(
+            text = value,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            color = MiuixTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun TelemetrySection(
+    snapshot: PlaygroundRenderSnapshot?,
+    modifier: Modifier = Modifier,
+) {
+    val raster = snapshot?.raster
+    val vb = snapshot?.viewBox
+    val viewBoxText = if (vb != null) {
+        "${formatMetricFloat(vb.minX)} ${formatMetricFloat(vb.minY)} ${formatMetricFloat(vb.width)} ${formatMetricFloat(vb.height)}"
+    } else {
+        "None"
+    }
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (raster != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                MetricTileCard(
+                    title = "Layout",
+                    badge = "CSS",
+                    value = "${raster.width} × ${raster.height}",
+                    modifier = Modifier.weight(1f),
+                )
+                MetricTileCard(
+                    title = "Bitmap",
+                    badge = "PX",
+                    value = "${raster.bitmap.width} × ${raster.bitmap.height}",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            insideMargin = CardInsidePadding,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Document",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onSurface,
+                )
+                BadgeLabel("SVG")
+            }
+            Column(
+                modifier = Modifier.padding(top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (snapshot?.intrinsicWidth != null && snapshot.intrinsicHeight != null) {
+                    InfoRow(
+                        label = "Intrinsic",
+                        value = "${formatMetricFloat(snapshot.intrinsicWidth)} × ${formatMetricFloat(snapshot.intrinsicHeight)}",
+                    )
+                }
+                InfoRow(label = "viewBox", value = viewBoxText)
+                if (snapshot != null) {
+                    InfoRow(label = "Size", value = "${snapshot.sourceBytesCount} B")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricTileCard(
+    title: String,
+    badge: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier,
+        insideMargin = CardInsidePadding,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = MiuixTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 6.dp),
+            )
+            BadgeLabel(badge)
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = value,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            color = MiuixTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun InfoRow(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            maxLines = 1,
+        )
+        Text(
+            text = value,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = MiuixTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 12.dp),
+        )
+    }
+}
