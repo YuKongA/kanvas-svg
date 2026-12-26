@@ -157,6 +157,7 @@ private val svgDocumentMimeTypes = setOf(SVG_MIME_TYPE)
 private const val SVG_MAX_RESOURCE_LOADS = 256
 private const val SVG_MAX_ICC_PROFILES = 64
 private const val SVG_MAX_INTERMEDIATE_LAYERS = 32L
+private const val MAX_PATTERN_TILE_CACHE = 64
 
 private class SvgBudget(rasterSide: Int, maxBytes: Int) {
     var remaining = SVG_MAX_WORK
@@ -218,7 +219,7 @@ private class SvgRenderer(
     private val linked = HashSet<SvgNode>()
     private val loadedImages = HashMap<String, EmbeddedImage?>()
     private var profiledImages: HashMap<ProfiledImageKey, EmbeddedImage.Raster?>? = null
-    private val patternTiles = HashMap<PatternTileKey, Bitmap>()
+    private val patternTiles = LinkedHashMap<PatternTileKey, Bitmap>()
     private var openTextRuns: ArrayList<SvgTextRun>? = null
     // A zero-width or zero-height rectangle can still describe geometry such as a line.
     private val noBounds = RectF()
@@ -229,7 +230,10 @@ private class SvgRenderer(
     private val viewportPaint by lazy { Paint(Paint.ANTI_ALIAS_FLAG) }
     private val intersectPaint = Paint().apply { blendMode = BlendMode.DST_IN }
     private val replacePaint by lazy { Paint().apply { blendMode = BlendMode.SRC } }
-    private val trackColorLayers get() = styles.hasColorInterpolationDeclarations || imageResolver != null
+    private var hasExternalColorInterpolation = false
+    private val trackColorLayers
+        get() = styles.hasColorInterpolationDeclarations || hasExternalColorInterpolation ||
+            (imageResolver != null && styles.hasExternalNodeReferences)
     private val rootRasterMatrix = Matrix()
     private lateinit var rootViewportRect: RectF
     private var imageViewBox: RectF? = null
@@ -427,9 +431,10 @@ private class SvgRenderer(
         val target = resourceDocument(path, payload) ?: return null
         if (target !in importedDocuments) {
             val owners = importedStyles ?: HashMap<SvgNode, SvgStyles>().also { importedStyles = it }
-            SvgStyles(target.root, mediaViewport = mediaViewport, darkMode = darkMode, inheritedFonts = fonts,
+            val externalStyles = SvgStyles(target.root, mediaViewport = mediaViewport, darkMode = darkMode, inheritedFonts = fonts,
                 defaultFontFamily = defaultFontFamily, loadWebFont = ::loadWebFont)
-                .registerExternal(target, owners)
+            if (externalStyles.hasColorInterpolationDeclarations) hasExternalColorInterpolation = true
+            externalStyles.registerExternal(target, owners)
             importedDocuments[target] = path
         }
         return lookup(target, id)
@@ -556,11 +561,11 @@ private class SvgRenderer(
                 val maskDefinition = svgMaskLayers(style)
                 val maskBorder = svgMaskBorder(style)
                 val filterDeclaration = style["filter"]
-                val filterNode = filterList(style, drawing.viewport)
-                val hasNoOpFilterIsolation = filterNode == null &&
-                    filterDeclaration != null && !filterDeclaration.equals("none", ignoreCase = true) &&
-                    cssFilters(filterDeclaration)?.isEmpty() == true
-                val bounds = if (clip?.get("clipPathUnits") == "objectBoundingBox" || maskDefinition != null || maskBorder != null || filterNode != null) {
+                val filterNode = filterDeclaration?.let { cssFilters(it, style, drawing.viewport) }
+                // Filter Effects 1 §3: any filter declaration other than none creates an isolated stacking context.
+                val hasNoOpFilterIsolation = filterNode != null && filterNode.isEmpty() && !filterDeclaration.equals("none", ignoreCase = true)
+                val activeFilterNodes = filterNode?.takeIf { it.isNotEmpty() }
+                val bounds = if (clip?.get("clipPathUnits") == "objectBoundingBox" || maskDefinition != null || maskBorder != null || activeFilterNodes != null) {
                     localBounds(node, style, drawing.viewport, shape, text, elementViewport)
                 } else null
                 val mask = if ((maskDefinition != null || maskBorder != null) && bounds != null) {
@@ -568,8 +573,8 @@ private class SvgRenderer(
                         localBounds(node, style, drawing.viewport, shape, text, elementViewport, strokeBox = true) ?: bounds
                     }
                 } else null
-                val filter = if (filterNode != null && bounds != null) {
-                    filterStages(filterNode, style, bounds, drawing.viewport) {
+                val filter = if (activeFilterNodes != null && bounds != null) {
+                    filterStages(activeFilterNodes, style, bounds, drawing.viewport) {
                         localBounds(node, style, drawing.viewport, shape, text, elementViewport, painted = true, includeEffects = false)
                             ?: RectF(drawing.canvas.clipBounds).apply { union(bounds) }
                     }
@@ -685,16 +690,22 @@ private class SvgRenderer(
                 backgroundUnderlay = drawing.takeIf { background != null }, target = bitmap))
             if (linear) {
                 val target = checkNotNull(drawing.target)
-                val sourceRow = IntArray(bitmap.width)
-                val backdropRow = IntArray(bitmap.width)
+                val width = bitmap.width
+                val height = bitmap.height
+                val stripHeight = minOf(64, height)
+                val sourceStrip = IntArray(width * stripHeight)
+                val backdropStrip = IntArray(width * stripHeight)
                 val left = clip.left.toInt()
                 val top = clip.top.toInt()
-                chargePixels(bitmap.width, bitmap.height)
-                for (row in 0 until bitmap.height) {
-                    bitmap.getPixels(sourceRow, 0, bitmap.width, 0, row, bitmap.width, 1)
-                    target.getPixels(backdropRow, 0, bitmap.width, left, top + row, bitmap.width, 1)
-                    compositeLinearRgb(sourceRow, backdropRow, alpha, blend)
-                    bitmap.setPixels(sourceRow, 0, bitmap.width, 0, row, bitmap.width, 1)
+                chargePixels(width, height)
+                var y = 0
+                while (y < height) {
+                    val rows = minOf(stripHeight, height - y)
+                    bitmap.getPixels(sourceStrip, 0, width, 0, y, width, rows)
+                    target.getPixels(backdropStrip, 0, width, left, top + y, width, rows)
+                    compositeLinearRgb(sourceStrip, backdropStrip, alpha, blend, width * rows)
+                    bitmap.setPixels(sourceStrip, 0, width, 0, y, width, rows)
+                    y += rows
                 }
             }
             drawing.canvas.saved {
@@ -1359,7 +1370,7 @@ private class SvgRenderer(
             node, region, viewport, pixelWidth, pixelHeight,
             contentScaleX, contentScaleY,
         )
-        val bitmap = patternTiles.getOrPut(key) {
+        val bitmap = patternTiles[key] ?: run {
             val tile = surface(region, pixelWidth, pixelHeight)
             var rendered = false
             try {
@@ -1373,6 +1384,15 @@ private class SvgRenderer(
                 val shadow = if (contents === node) null else SvgUseShadow(contents, style.language, childrenOnly = true)
                 drawChildren(contents, style, SvgDrawing(canvas, viewport, target = tile.bitmap), shadow)
                 rendered = true
+                if (patternTiles.size >= MAX_PATTERN_TILE_CACHE) {
+                    val iterator = patternTiles.entries.iterator()
+                    if (iterator.hasNext()) {
+                        val eldest = iterator.next()
+                        iterator.remove()
+                        eldest.value.recycle()
+                    }
+                }
+                patternTiles[key] = tile.bitmap
                 tile.bitmap
             } finally {
                 if (!rendered) tile.bitmap.recycle()
@@ -1790,7 +1810,7 @@ private class SvgRenderer(
                     val objectUnits = reference["primitiveUnits"] == "objectBoundingBox"
                     val primitiveX = if (objectUnits) bounds.width() else 1f
                     val primitiveY = if (objectUnits) bounds.height() else 1f
-                    val primitiveZ = if (objectUnits) hypot(bounds.width(), bounds.height()) / 1.4142135f else 1f
+                    val primitiveZ = if (objectUnits) hypot(bounds.width(), bounds.height()) * 0.70710677f else 1f
                     result = svgFilter(
                         reference, source.bitmap, source.scaleX * primitiveX, source.scaleY * primitiveY,
                         styleOf = ::definition,
@@ -2058,7 +2078,8 @@ private class SvgRenderer(
             require(area in 0..Int.MAX_VALUE) { "SVG mask exceeds size limits" }
             ByteArray(area.toInt())
         } else null
-        var row: IntArray? = null
+        var strip: IntArray? = null
+        val stripHeight = minOf(64, height)
         for (index in mask.layers.indices.reversed()) {
             val source = mask.layers[index]
             val layer = source.layer
@@ -2086,19 +2107,24 @@ private class SvgRenderer(
                     }
                 }
                 if (lower != null || luminance || alpha < 1f) {
-                    val pixels = row ?: IntArray(width).also { row = it }
-                    for (y in 0 until height) {
-                        maskBitmap.getPixels(pixels, 0, width, 0, y, width, 1)
-                        for (x in pixels.indices) {
-                            val color = pixels[x]
+                    val pixels = strip ?: IntArray(width * stripHeight).also { strip = it }
+                    var y = 0
+                    while (y < height) {
+                        val rows = minOf(stripHeight, height - y)
+                        maskBitmap.getPixels(pixels, 0, width, 0, y, width, rows)
+                        val count = width * rows
+                        val baseOffset = y * width
+                        for (i in 0 until count) {
+                            val color = pixels[i]
                             val light = if (!luminance) 1f else maskLuminance(color, linearMask)
                             val coverage = (Color.alpha(color) * light * alpha).roundToInt()
-                            val offset = y * width + x
+                            val offset = baseOffset + i
                             val combined = if (lower == null || index == mask.layers.lastIndex) coverage
                                 else compositeMask(layer.composite, coverage, lower[offset].toInt() and 255)
-                            if (index == 0) pixels[x] = combined shl 24 else lower?.set(offset, combined.toByte())
+                            if (index == 0) pixels[i] = combined shl 24 else lower?.set(offset, combined.toByte())
                         }
-                        if (index == 0) maskBitmap.setPixels(pixels, 0, width, 0, y, width, 1)
+                        if (index == 0) maskBitmap.setPixels(pixels, 0, width, 0, y, width, rows)
+                        y += rows
                     }
                 }
                 if (index == 0) Canvas(bitmap).drawBitmap(maskBitmap, 0f, 0f, intersectPaint)
@@ -2120,8 +2146,7 @@ private class SvgRenderer(
                 val source = patch.source
                 if (source == null) {
                     val clip = patch.clip
-                    val center = Path().apply { addRect(clip.left, clip.top, clip.right, clip.bottom, Path.Direction.CW) }
-                    canvas.drawPath(center, Paint().apply { color = Color.rgb(255, 255, 255) })
+                    canvas.drawRect(clip.left, clip.top, clip.right, clip.bottom, Paint().apply { color = Color.rgb(255, 255, 255) })
                     continue
                 }
                 val tile = patch.tile ?: continue
@@ -2140,15 +2165,22 @@ private class SvgRenderer(
                 }
             }
             if (border.mode == "luminance") {
-                val row = IntArray(mask.width)
-                for (y in 0 until mask.height) {
-                    mask.getPixels(row, 0, mask.width, 0, y, mask.width, 1)
-                    for (x in row.indices) {
-                        val color = row[x]
+                val width = mask.width
+                val height = mask.height
+                val stripHeight = minOf(64, height)
+                val strip = IntArray(width * stripHeight)
+                var y = 0
+                while (y < height) {
+                    val rows = minOf(stripHeight, height - y)
+                    mask.getPixels(strip, 0, width, 0, y, width, rows)
+                    val count = width * rows
+                    for (i in 0 until count) {
+                        val color = strip[i]
                         val light = maskLuminance(color, linear = false)
-                        row[x] = (Color.alpha(color) * light).roundToInt() shl 24
+                        strip[i] = (Color.alpha(color) * light).roundToInt() shl 24
                     }
-                    mask.setPixels(row, 0, mask.width, 0, y, mask.width, 1)
+                    mask.setPixels(strip, 0, width, 0, y, width, rows)
+                    y += rows
                 }
             }
             Canvas(bitmap).drawBitmap(mask, 0f, 0f, intersectPaint)
@@ -2296,9 +2328,8 @@ private class SvgRenderer(
 
     private fun drawViewportFill(canvas: Canvas, rect: RectF, style: SvgStyle) {
         val ink = viewportFillColor(style) ?: return
-        val shape = Path().apply { addRect(rect.left, rect.top, rect.right, rect.bottom, Path.Direction.CW) }
         viewportPaint.color = ink
-        canvas.drawPath(shape, viewportPaint)
+        canvas.drawRect(rect.left, rect.top, rect.right, rect.bottom, viewportPaint)
     }
 
     private fun imageRect(node: SvgNode, style: SvgStyle, viewport: SvgViewport): RectF? {
@@ -2804,14 +2835,12 @@ private fun maskLuminance(color: Int, linear: Boolean): Float = if (linear) {
 }
 
 private fun size(
-    value: String?, extent: Float, viewport: Float, userSpace: Boolean, fontSize: Float = 16f, cssViewport: SvgViewport? = null,
-): Float = if (userSpace) svgLength(value, viewport, fontSize = fontSize, viewport = cssViewport)
-    else svgLength(value, 1f, fontSize = fontSize, viewport = cssViewport) * extent
+    value: String?, extent: Float, viewport: Float, userSpace: Boolean, fontSize: Float = 16f, units: SvgViewport? = null,
+): Float = if (userSpace) svgLength(value, viewport, fontSize = fontSize, viewport = units) else svgLength(value, 1f) * extent
 
 private fun coordinate(
-    value: String?, origin: Float, extent: Float, viewport: Float, userSpace: Boolean, fontSize: Float = 16f, cssViewport: SvgViewport? = null,
-): Float = if (userSpace) svgLength(value, viewport, fontSize = fontSize, viewport = cssViewport)
-    else origin + svgLength(value, 1f, fontSize = fontSize, viewport = cssViewport) * extent
+    value: String?, origin: Float, extent: Float, viewport: Float, userSpace: Boolean, fontSize: Float = 16f, units: SvgViewport? = null,
+): Float = if (userSpace) svgLength(value, viewport, fontSize = fontSize, viewport = units) else origin + svgLength(value, 1f) * extent
 
 private fun boundsMatrix(bounds: RectF): Matrix = Matrix().apply {
     setScale(bounds.width(), bounds.height())

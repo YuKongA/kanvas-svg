@@ -295,16 +295,27 @@ private class FilterGraph(
     }
 
     private fun readBitmap(bitmap: Bitmap, region: FilterRect, alphaOnly: Boolean = false): FilterPlane {
-        val row = IntArray(region.width)
-        var currentY = -1
-        return raster(region, srgb = !alphaOnly) { x, y ->
-            if (y != currentY) {
-                bitmap.getPixels(row, 0, row.size, region.left, y, region.width, 1)
-                currentY = y
+        val srgb = !alphaOnly
+        budget.charge(region.area.toLong())
+        val data = allocate(region.area)
+        if (region.isEmpty) return FilterPlane(region, data = data, srgb = srgb)
+        val width = region.width
+        val stripHeight = minOf(64, region.height)
+        val strip = IntArray(width * stripHeight)
+        var index = 0
+        var y = region.top
+        while (y < region.bottom) {
+            val rows = minOf(stripHeight, region.bottom - y)
+            bitmap.getPixels(strip, 0, width, region.left, y, width, rows)
+            val count = width * rows
+            if (alphaOnly) {
+                for (i in 0 until count) data[index++] = (strip[i] ushr 24).toLong() * 257 shl ALPHA
+            } else {
+                for (i in 0 until count) data[index++] = fromArgb(strip[i])
             }
-            val pixel = row[x - region.left]
-            if (alphaOnly) (pixel ushr 24).toLong() * 257 shl ALPHA else fromArgb(pixel)
+            y += rows
         }
+        return FilterPlane(region, data = data, srgb = srgb)
     }
 
     private fun materialize(input: FilterPlane): FilterPlane {
@@ -322,13 +333,22 @@ private class FilterGraph(
         if (input.isTransparent) return result
         var complete = false
         try {
-            val row = IntArray(region.width)
-            if (input.data == null) row.fill(toArgb(input.solid, input.srgb))
-            for (y in region.top until region.bottom) {
+            val width = region.width
+            val stripHeight = minOf(64, region.height)
+            val strip = IntArray(width * stripHeight)
+            if (input.data == null) strip.fill(toArgb(input.solid, input.srgb))
+            var y = region.top
+            while (y < region.bottom) {
+                val rows = minOf(stripHeight, region.bottom - y)
                 if (input.data != null) {
-                    for (x in row.indices) row[x] = toArgb(input.pixel(region.left + x, y), input.srgb)
+                    var i = 0
+                    for (row in 0 until rows) {
+                        val py = y + row
+                        for (col in 0 until width) strip[i++] = toArgb(input.pixel(region.left + col, py), input.srgb)
+                    }
                 }
-                result.setPixels(row, 0, row.size, region.left, y, region.width, 1)
+                result.setPixels(strip, 0, width, region.left, y, width, rows)
+                y += rows
             }
             complete = true
         } finally {
@@ -421,7 +441,9 @@ private class FilterGraph(
             val sum = kernel.sum()
             for (i in kernel.indices) kernel[i] /= sum
             budget.charge(region.area.toLong() * kernel.size)
+            val lineBuf = LongArray(length + 2 * radius)
             for (line in 0 until lines) {
+                for (p in lineBuf.indices) lineBuf[p] = sample(p - radius, line)
                 val start = if (horizontal) line * region.width else line
                 for (p in 0 until length) {
                     var a = 0.0
@@ -429,7 +451,7 @@ private class FilterGraph(
                     var g = 0.0
                     var b = 0.0
                     for (i in kernel.indices) {
-                        val color = sample(p + i - radius, line)
+                        val color = lineBuf[p + i]
                         val weight = kernel[i]
                         a += channel(color, ALPHA) * weight
                         r += channel(color, RED) * weight
@@ -484,10 +506,20 @@ private class FilterGraph(
         val shadowSamples = if (clipBlur) samples.intersect(surface) else samples
         if (shadowSamples.isEmpty) return input.inRegion(region)
         val first = materialize(input)
-        // Blur and offset operate per channel, so the shifted alpha needs no separate input plane.
-        val shifted = offset(blurShadow(first, shadowSamples), region, dx, dy)
-        return raster(region, srgb) { x, y ->
-            val shadow = scalePixel(color, normalized(shifted.pixel(x, y), ALPHA))
+        // Blur and offset operate per channel; sample the blurred shadow at the shifted coordinates directly.
+        val blurred = blurShadow(first, shadowSamples)
+        val visible = blurred.visible
+        if (blurred.isTransparent || visible.right + dx <= region.left || visible.left + dx >= region.right ||
+            visible.bottom + dy <= region.top || visible.top + dy >= region.bottom
+        ) {
+            return first.inRegion(region)
+        }
+        val ix = dx.toInt()
+        val iy = dy.toInt()
+        val integral = dx == ix.toDouble() && dy == iy.toDouble()
+        return raster(region, srgb, workPerPixel = if (integral) 1 else 4) { x, y ->
+            val shifted = if (integral) blurred.pixel(x - ix, y - iy) else blurred.sample(x - dx, y - dy)
+            val shadow = scalePixel(color, normalized(shifted, ALPHA))
             over(first.pixel(x, y, srgb), shadow)
         }
     }
@@ -705,13 +737,50 @@ private class FilterGraph(
         }
         val integral = taps.all { it.x == floor(it.x) && it.y == floor(it.y) }
         budget.charge(region.area.toLong() * taps.size * if (integral) 1 else 4)
+        val source = if (real.srgb == srgb || real.isTransparent || taps.size <= 1) real else convertPlane(real, srgb)
+        if (integral) {
+            val tapDx = IntArray(taps.size) { taps[it].x.toInt() }
+            val tapDy = IntArray(taps.size) { taps[it].y.toInt() }
+            val tapWeight = DoubleArray(taps.size) { taps[it].weight }
+            val extent = source.extent
+            val empty = extent.isEmpty
+            return raster(region, srgb) { x, y ->
+                var a = 0.0
+                var r = 0.0
+                var g = 0.0
+                var b = 0.0
+                if (!empty) {
+                    for (i in tapDx.indices) {
+                        val sx = extendInt(x + tapDx[i], extent.left, extent.right, edge)
+                        val sy = extendInt(y + tapDy[i], extent.top, extent.bottom, edge)
+                        val sample = source.pixel(sx, sy, srgb)
+                        val weight = tapWeight[i]
+                        if (preserveAlpha) {
+                            r += straight(sample, RED) * weight
+                            g += straight(sample, GREEN) * weight
+                            b += straight(sample, BLUE) * weight
+                        } else {
+                            a += normalized(sample, ALPHA) * weight
+                            r += normalized(sample, RED) * weight
+                            g += normalized(sample, GREEN) * weight
+                            b += normalized(sample, BLUE) * weight
+                        }
+                    }
+                }
+                if (preserveAlpha) premultiply(normalized(real.pixel(x, y), ALPHA), r + bias, g + bias, b + bias)
+                else {
+                    val alpha = (a + bias).coerceIn(0.0, 1.0)
+                    packNormalized(alpha, r + bias * alpha, g + bias * alpha, b + bias * alpha)
+                }
+            }
+        }
         return raster(region, srgb) { x, y ->
             var a = 0.0
             var r = 0.0
             var g = 0.0
             var b = 0.0
             for (tap in taps) {
-                val sample = real.sample(x + tap.x, y + tap.y, srgb, edge)
+                val sample = source.sample(x + tap.x, y + tap.y, srgb, edge)
                 if (preserveAlpha) {
                     r += straight(sample, RED) * tap.weight
                     g += straight(sample, GREEN) * tap.weight
@@ -818,6 +887,9 @@ private class FilterGraph(
         val axisLength = norm(axisX, axisY, axisZ)
         val cutoff = if (light["limitingConeAngle"] == null) 0.0 else max(0.0, cos(radians(number(light, "limitingConeAngle"))))
         val focus = number(light, "specularExponent", 1.0)
+        val integralStep = dx == floor(dx) && dy == floor(dy)
+        val idx = dx.toInt()
+        val idy = dy.toInt()
         fun alpha(x: Double, y: Double) = normalized(real.sample(x, y), ALPHA)
         budget.charge(20L * region.area)
         return raster(region, srgb) { x, y ->
@@ -826,14 +898,33 @@ private class FilterGraph(
             val right = x + dx <= input.extent.right - 1
             val top = y - dy >= input.extent.top
             val bottom = y + dy <= input.extent.bottom - 1
-            val l = if (left) alpha(x - dx, y.toDouble()) else center
-            val r = if (right) alpha(x + dx, y.toDouble()) else center
-            val t = if (top) alpha(x.toDouble(), y - dy) else center
-            val b = if (bottom) alpha(x.toDouble(), y + dy) else center
-            val tl = if (top && left) alpha(x - dx, y - dy) else if (top) t else l
-            val tr = if (top && right) alpha(x + dx, y - dy) else if (top) t else r
-            val bl = if (bottom && left) alpha(x - dx, y + dy) else if (bottom) b else l
-            val br = if (bottom && right) alpha(x + dx, y + dy) else if (bottom) b else r
+            val l: Double
+            val r: Double
+            val t: Double
+            val b: Double
+            val tl: Double
+            val tr: Double
+            val bl: Double
+            val br: Double
+            if (integralStep) {
+                l = if (left) normalized(real.pixel(x - idx, y), ALPHA) else center
+                r = if (right) normalized(real.pixel(x + idx, y), ALPHA) else center
+                t = if (top) normalized(real.pixel(x, y - idy), ALPHA) else center
+                b = if (bottom) normalized(real.pixel(x, y + idy), ALPHA) else center
+                tl = if (top && left) normalized(real.pixel(x - idx, y - idy), ALPHA) else if (top) t else l
+                tr = if (top && right) normalized(real.pixel(x + idx, y - idy), ALPHA) else if (top) t else r
+                bl = if (bottom && left) normalized(real.pixel(x - idx, y + idy), ALPHA) else if (bottom) b else l
+                br = if (bottom && right) normalized(real.pixel(x + idx, y + idy), ALPHA) else if (bottom) b else r
+            } else {
+                l = if (left) alpha(x - dx, y.toDouble()) else center
+                r = if (right) alpha(x + dx, y.toDouble()) else center
+                t = if (top) alpha(x.toDouble(), y - dy) else center
+                b = if (bottom) alpha(x.toDouble(), y + dy) else center
+                tl = if (top && left) alpha(x - dx, y - dy) else if (top) t else l
+                tr = if (top && right) alpha(x + dx, y - dy) else if (top) t else r
+                bl = if (bottom && left) alpha(x - dx, y + dy) else if (bottom) b else l
+                br = if (bottom && right) alpha(x + dx, y + dy) else if (bottom) b else r
+            }
             val xCount = (if (left) 1 else 0) + (if (right) 1 else 0)
             val yCount = (if (top) 1 else 0) + (if (bottom) 1 else 0)
             val gradientX = 2 * (r - l) + (if (top) tr - tl else 0.0) + (if (bottom) br - bl else 0.0)
@@ -854,7 +945,8 @@ private class FilterGraph(
             val hz = if (specular) lz + lightLength else lz
             val vectorLength = if (specular) norm(lx, ly, hz) else lightLength
             val dot = if (vectorLength == 0.0) 0.0 else ((nx * lx + ny * ly + hz) / (norm(nx, ny, 1.0) * vectorLength)).coerceIn(0.0, 1.0)
-            val rawGain = if (intensity == 0.0 || dot == 0.0) 0.0 else intensity * attenuation * dot.pow(exponent)
+            val rawGain = if (intensity == 0.0 || dot == 0.0) 0.0
+                else intensity * attenuation * (if (exponent == 1.0) dot else dot.pow(exponent))
             val gain = if (rawGain.isNaN()) 0.0 else rawGain
             val rLight = if (red == 0.0) 0.0 else gain * red
             val gLight = if (green == 0.0) 0.0 else gain * green
@@ -862,6 +954,23 @@ private class FilterGraph(
             val a = if (specular) max(rLight, max(gLight, bLight)) else 1.0
             packNormalized(a, rLight, gLight, bLight)
         }
+    }
+
+    private fun convertPlane(plane: FilterPlane, srgb: Boolean): FilterPlane {
+        if (plane.srgb == srgb || plane.isTransparent) return plane
+        if (plane.data == null) {
+            return FilterPlane(plane.extent, plane.visible, solid = convertColor(plane.solid, plane.srgb, srgb), srgb = srgb)
+        }
+        val visible = plane.visible
+        budget.charge(visible.area.toLong())
+        val converted = allocate(visible.area)
+        var index = 0
+        for (y in visible.top until visible.bottom) {
+            for (x in visible.left until visible.right) {
+                converted[index++] = plane.pixel(x, y, srgb)
+            }
+        }
+        return FilterPlane(plane.extent, visible, data = converted, srgb = srgb, storage = visible)
     }
 }
 
@@ -1051,6 +1160,12 @@ private class FilterPlane(
     }
 }
 
+private fun extendInt(value: Int, low: Int, high: Int, edge: Edge): Int = when (edge) {
+    Edge.NONE -> value
+    Edge.DUPLICATE -> value.coerceIn(low, high - 1)
+    Edge.WRAP -> low + (value - low).mod(high - low)
+}
+
 private fun edgeCoordinate(value: Double, low: Int, high: Int, edge: Edge): Double = when (edge) {
     Edge.NONE -> value
     Edge.DUPLICATE -> value.coerceIn(low.toDouble(), high - 1.0)
@@ -1236,10 +1351,10 @@ internal fun filterPrimitiveArity(name: String): Int? = when (name) {
 private val nonseparableFilterBlendModes = setOf("hue", "saturation", "color", "luminosity")
 
 // SVG 2 §13.9: element blending and filter blending share the same compositing equations.
-internal fun compositeLinearRgb(source: IntArray, backdrop: IntArray, opacity: Float, blend: BlendMode?) {
+internal fun compositeLinearRgb(source: IntArray, backdrop: IntArray, opacity: Float, blend: BlendMode?, count: Int = source.size) {
     val mode = blend?.name?.lowercase()?.replace('_', '-')
     val nonseparable = mode in nonseparableFilterBlendModes
-    for (x in source.indices) {
+    for (x in 0 until count) {
         val front = source[x]
         val back = backdrop[x]
         if (front ushr 24 == 0) {

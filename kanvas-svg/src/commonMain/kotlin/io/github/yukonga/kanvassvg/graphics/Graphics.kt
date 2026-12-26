@@ -40,6 +40,7 @@ internal expect class Canvas(bitmap: Bitmap) {
     fun getMatrix(matrix: Matrix)
     fun setMatrix(matrix: Matrix?)
     fun drawPath(path: Path, paint: Paint)
+    fun drawRect(left: Float, top: Float, right: Float, bottom: Float, paint: Paint)
     fun drawBitmap(bitmap: Bitmap, x: Float, y: Float, paint: Paint)
     fun drawMutableBitmap(bitmap: Bitmap, paint: Paint)
     fun drawBitmap(bitmap: Bitmap, source: Rect?, destination: RectF, paint: Paint)

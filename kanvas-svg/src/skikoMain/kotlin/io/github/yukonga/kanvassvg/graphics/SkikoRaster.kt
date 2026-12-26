@@ -163,6 +163,10 @@ internal actual class Canvas private constructor(internal val native: SkCanvas, 
 
     actual fun drawPath(path: Path, paint: Paint) { native.drawPath(path.native, paint.native) }
 
+    actual fun drawRect(left: Float, top: Float, right: Float, bottom: Float, paint: Paint) {
+        native.drawRect(SkRect(left, top, right, bottom), paint.native)
+    }
+
     actual fun drawMutableBitmap(bitmap: Bitmap, paint: Paint) {
         val bounds = SkRect(0f, 0f, bitmap.width.toFloat(), bitmap.height.toFloat())
         Image.makeFromBitmap(bitmap.native).use { image ->

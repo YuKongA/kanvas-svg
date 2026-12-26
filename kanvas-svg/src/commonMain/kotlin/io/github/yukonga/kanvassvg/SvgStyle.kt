@@ -198,6 +198,9 @@ internal class SvgStyles(
 
     fun resolve(node: SvgNode, parent: SvgStyle? = null, useRoot: Boolean = false, template: SvgUseShadow? = null): SvgStyle {
         if (parent != null) {
+            if (!useRoot && template == null && parent.useShadow == null && links[node]?.parent?.let(documentStyles::get) === parent) {
+                return documentStyles.getOrPut(node) { compute(node, parent, null) }
+            }
             val shadow = if (useRoot) SvgUseShadow(node, parent.language) else template ?: parent.useShadow
             return compute(node, parent, shadow)
         }
@@ -224,6 +227,8 @@ internal class SvgStyles(
 
     var hasStackLevels = false
         private set
+    var hasExternalNodeReferences = false
+        private set
 
     private fun index(node: SvgNode) {
         if (!hasColorInterpolationDeclarations) {
@@ -231,6 +236,12 @@ internal class SvgStyles(
             hasColorInterpolationDeclarations = node["color-interpolation"] != null || inline != null &&
                 (inline.contains("color-interpolation", ignoreCase = true) || '\\' in inline &&
                     inlineDeclarationsFor(node).any { it.property == "color-interpolation" })
+        }
+        if (!hasExternalNodeReferences && node.name != "image") {
+            val href = node["href"]
+            if (href != null && (!href.startsWith('#') || node.xmlBase != null)) {
+                hasExternalNodeReferences = true
+            }
         }
         if (node.name == "color-profile") {
             svgIccProfileName(node["name"])?.let { name ->
@@ -632,7 +643,14 @@ internal class SvgStyles(
         (node["id"] ?: node["xml:id"])?.let { applyRules(idRules[it]) }
         if (classRules.isNotEmpty()) {
             node["class"]?.let { classes ->
-                for (name in classes.split(cssWhitespace)) applyRules(classRules[name])
+                var index = 0
+                val length = classes.length
+                while (index < length) {
+                    while (index < length && classes[index].cssSpace()) index++
+                    val start = index
+                    while (index < length && !classes[index].cssSpace()) index++
+                    if (index > start) applyRules(classRules[classes.substring(start, index)])
+                }
             }
         }
         spendSelectorWork(inline.size)
@@ -1777,11 +1795,13 @@ private fun parseDeclarations(source: String, charge: (Int) -> Unit = {}): List<
         val rawValue = withoutCssComments(cursor.until(";"), separateTokens = true).trim()
         cursor.take()
         val name = property.name()?.takeIf { property.ended } ?: continue
-        val important = importantSuffix.find(rawValue)?.takeUnless { suffix ->
-            var index = suffix.range.first
-            while (index > 0 && rawValue[index - 1] == '\\') index--
-            (suffix.range.first - index) % 2 != 0
-        }
+        val important = if ('!' in rawValue) {
+            importantSuffix.find(rawValue)?.takeUnless { suffix ->
+                var index = suffix.range.first
+                while (index > 0 && rawValue[index - 1] == '\\') index--
+                (suffix.range.first - index) % 2 != 0
+            }
+        } else null
         val value = if (important != null) rawValue.substring(0, important.range.first).trimEnd() else rawValue
         val expanded = styleDeclarations(if (name.startsWith("--")) name else name.lowercase(), value, important != null)
         if (expanded.isEmpty()) continue

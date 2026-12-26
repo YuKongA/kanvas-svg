@@ -6,7 +6,6 @@ import io.github.yukonga.kanvassvg.graphics.Color
 import io.github.yukonga.kanvassvg.graphics.LinearGradient
 import io.github.yukonga.kanvassvg.graphics.Matrix
 import io.github.yukonga.kanvassvg.graphics.Paint
-import io.github.yukonga.kanvassvg.graphics.Path
 import io.github.yukonga.kanvassvg.graphics.RadialGradient
 import io.github.yukonga.kanvassvg.graphics.RectF
 import io.github.yukonga.kanvassvg.graphics.Shader
@@ -87,7 +86,7 @@ internal fun maskGradient(value: String): MaskGradient? {
         }
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         paint.shader = line.shader(colors, offsets, length, spread, colorSpace == "srgb-linear")
-        canvas.drawPath(Path().apply { addRect(rect.left, rect.top, rect.right, rect.bottom, Path.Direction.CW) }, paint)
+        canvas.drawRect(rect.left, rect.top, rect.right, rect.bottom, paint)
     }
 }
 
@@ -242,8 +241,7 @@ private val modernConicColors = setOf("color", "color-mix", "lab", "lch", "oklab
 private fun maskCurrentColor(style: SvgStyle): Int = svgColor(style["color"], darkMode = style.darkMode) ?: Color.BLACK
 
 private fun drawGradientColor(canvas: Canvas, rect: RectF, color: Int) {
-    val path = Path().apply { addRect(rect.left, rect.top, rect.right, rect.bottom, Path.Direction.CW) }
-    canvas.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
+    canvas.drawRect(rect.left, rect.top, rect.right, rect.bottom, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
 }
 
 private class ConicRamp(
@@ -251,6 +249,8 @@ private class ConicRamp(
     private val space: String, private val hue: String?, private val rotation: Double, private val repeating: Boolean,
 ) {
     private val span = offsets.last() - offsets.first()
+    private val precomputed: Array<MixChannels>? =
+        if (space == "srgb") null else Array(colors.size) { precomputeMixChannels(colors[it], space) }
 
     fun solidColor(maxCircumference: Double): Int? {
         if (hue != "longer" && colors.all { it == colors[0] }) return colors[0]
@@ -301,7 +301,12 @@ private class ConicRamp(
         val power = powers[high]
         val amount = if (power == 1.0) progress else progress.pow(power)
         return if (space == "srgb") mixMaskSrgb(first, second, amount)
-        else requireNotNull(svgMixColors(space, hue, first, second, 1 - amount, amount))
+        else requireNotNull(
+            svgMixPrecomputed(
+                space, hue, Color.alpha(first), Color.alpha(second),
+                requireNotNull(precomputed)[low], precomputed[high], 1 - amount, amount,
+            ),
+        )
     }
 }
 
@@ -348,16 +353,26 @@ private fun drawConicRamp(
     val bitmap = allocate(width, height)
     try {
         // Sample in device space and map back to the tile so transformed directions stay correct.
+        val stripHeight = minOf(64, height)
         val points = FloatArray(width * 2)
-        val pixels = IntArray(width)
-        for (row in 0 until height) {
-            for (col in pixels.indices) {
-                points[2 * col] = left + col + 0.5f
-                points[2 * col + 1] = top + row + 0.5f
+        val pixels = IntArray(width * stripHeight)
+        var yRow = 0
+        while (yRow < height) {
+            val rows = minOf(stripHeight, height - yRow)
+            for (r in 0 until rows) {
+                val row = yRow + r
+                for (col in 0 until width) {
+                    points[2 * col] = left + col + 0.5f
+                    points[2 * col + 1] = top + row + 0.5f
+                }
+                inverse.mapPoints(points)
+                val rowOffset = r * width
+                for (col in 0 until width) {
+                    pixels[rowOffset + col] = ramp.color(points[2 * col].toDouble() - x, points[2 * col + 1].toDouble() - y)
+                }
             }
-            inverse.mapPoints(points)
-            for (col in pixels.indices) pixels[col] = ramp.color(points[2 * col].toDouble() - x, points[2 * col + 1].toDouble() - y)
-            bitmap.setPixels(pixels, 0, width, 0, row, width, 1)
+            bitmap.setPixels(pixels, 0, width, 0, yRow, width, rows)
+            yRow += rows
         }
         val save = canvas.save()
         try {

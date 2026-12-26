@@ -103,6 +103,81 @@ class SvgFilterSpecTest {
         assertEquals(0xff00ff00.toInt(), pixels[37, 10].toArgb(), "right edge filled under scale(2,1)")
     }
 
+    @Test
+    fun bandedPixelTransfersAndPrecomputedRampsStayExactAcrossStripBoundaries() = svgRasterTest {
+        val pixels = render("""
+            <defs>
+                <filter id="ds" filterUnits="userSpaceOnUse" x="0" y="0" width="24" height="160">
+                    <feDropShadow dx="4" dy="0" stdDeviation="1" flood-color="blue"/>
+                </filter>
+                <filter id="conv" filterUnits="userSpaceOnUse" x="24" y="0" width="20" height="160" color-interpolation-filters="sRGB">
+                    <feConvolveMatrix order="3" kernelMatrix="0 0 0 0 1 0 0 0 0" edgeMode="duplicate"/>
+                </filter>
+                <mask id="lum" maskUnits="userSpaceOnUse" x="44" y="0" width="20" height="160" mask-type="luminance">
+                    <rect x="44" y="0" width="20" height="160" fill="white"/>
+                </mask>
+            </defs>
+            <rect x="2" y="0" width="12" height="160" fill="red" filter="url(#ds)"/>
+            <rect x="24" y="0" width="20" height="160" fill="lime" filter="url(#conv)"/>
+            <rect x="44" y="0" width="20" height="160" fill="blue" mask="url(#lum)"/>
+            <rect x="64" y="0" width="20" height="160" fill="red"/>
+            <rect x="64" y="0" width="20" height="160" fill="lime" fill-opacity="0.5" color-interpolation="linearRGB"/>
+            <rect x="84" y="0" width="20" height="160" fill="white"
+                  style="mask-image: conic-gradient(in oklch, black 0deg, black 360deg)"/>
+        """, width = 104, height = 160)
+        val rows = intArrayOf(4, 63, 64, 65, 127, 128, 155)
+        for (y in rows) {
+            assertEquals(0xffff0000.toInt(), pixels[8, y].toArgb(), "feDropShadow foreground at y=$y")
+            assertTrue(pixels[16, y].blue > 0.5f, "feDropShadow shifted shadow at y=$y")
+            assertEquals(0xff00ff00.toInt(), pixels[34, y].toArgb(), "feConvolveMatrix identity at y=$y")
+            assertEquals(0xff0000ff.toInt(), pixels[54, y].toArgb(), "luminance mask at y=$y")
+            assertEquals(pixels[74, 4].toArgb(), pixels[74, y].toArgb(), "linearRGB composite strip continuity at y=$y")
+            assertEquals(0xffffffff.toInt(), pixels[94, y].toArgb(), "oklch conic mask at y=$y")
+        }
+    }
+
+    @Test
+    fun patternTileCacheEvictionAndExternalLinearColorInterpolationWorkCleanly() = svgRasterTest {
+        val patterns = buildString {
+            append("<defs>")
+            for (i in 0 until 72) {
+                val color = if (i % 2 == 0) "#00ff00" else "#0000ff"
+                append("<pattern id='p$i' width='4' height='4' patternUnits='userSpaceOnUse'><rect width='4' height='4' fill='$color'/></pattern>")
+            }
+            append("</defs>")
+            for (i in 0 until 72) {
+                append("<rect x='${(i % 12) * 4}' y='${(i / 12) * 4}' width='4' height='4' fill='url(#p$i)'/>")
+            }
+        }
+        val pixels = render(patterns, width = 48, height = 24)
+        assertEquals(0xff00ff00.toInt(), pixels[2, 2].toArgb(), "first pattern tile")
+        assertEquals(0xff0000ff.toInt(), pixels[46, 22].toArgb(), "last pattern tile after eviction")
+
+        val external = SvgImageResource(
+            SVG_MIME_TYPE,
+            "<svg xmlns='http://www.w3.org/2000/svg'><rect id='box' width='20' height='20' fill='lime' fill-opacity='0.5' color-interpolation='linearRGB'/></svg>".encodeToByteArray(),
+        )
+        val extPixels = assertNotNull(renderSvgImage(
+            """
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+                <rect width="20" height="20" fill="red"/>
+                <g opacity="1">
+                    <use href="ext.svg#box"/>
+                </g>
+            </svg>
+            """.trimIndent().encodeToByteArray(),
+            SvgParseOptions { maxBytes = 4096 },
+            SvgRenderOptions {
+                maxLayoutSide = 20
+                maxRasterSide = 20
+                imageResolver = SvgImageResolver { if (it == "ext.svg") external else null }
+            },
+        )).bitmap.toPixelMap()
+        // Linear-light 50% green over red produces brighter channels (~0.735 sRGB) than sRGB 50% (~0.50).
+        assertTrue(extPixels[10, 10].red > 0.65f && extPixels[10, 10].green > 0.65f,
+            "external <use> linearRGB should composite in linear light: ${extPixels[10, 10]}")
+    }
+
     private fun render(body: String, width: Int, height: Int): PixelMap = requireNotNull(renderSvgImage(
         "<svg xmlns='http://www.w3.org/2000/svg' width='$width' height='$height'>$body</svg>".encodeToByteArray(),
         SvgParseOptions { maxBytes = 16384 },

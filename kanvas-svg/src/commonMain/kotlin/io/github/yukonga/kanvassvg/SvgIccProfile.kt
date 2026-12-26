@@ -366,11 +366,12 @@ private class IccData(private val bytes: ByteArray) {
         val gridSize = clutSize(grid, width)
         val outputStart = gridStart + gridSize
         if (outputStart > tag.end - 3 * outputs * width) return null
+        val strides = clutStrides(grid, width)
         val matrix = if (xyzInput) IccMatrix(DoubleArray(9) { fixed(tag.start + 12 + 4 * it) }) else null
         return { input ->
             matrix?.apply(input)
             for (i in 0 until channels) input[i] = interpolate(inputStart + i * inputs * width, inputs, width, input[i])
-            val output = clut(gridStart, grid, width, input)
+            val output = clut(gridStart, grid, strides, width, input)
             for (i in 0..2) output[i] = interpolate(outputStart + i * outputs * width, outputs, width, output[i])
             output
         }
@@ -410,10 +411,11 @@ private class IccData(private val bytes: ByteArray) {
             if (precision !in 1..2 || clutSize(requireNotNull(grid), precision) > it.size - 20) return null
             precision
         } ?: 0
+        val strides = grid?.let { clutStrides(it, width) }
         return { input ->
-            val output = if (a != null && clutSection != null && grid != null) {
+            val output = if (a != null && clutSection != null && grid != null && strides != null) {
                 for (i in a.indices) input[i] = a[i].apply(input[i])
-                clut(clutSection.start + 20, grid, width, input)
+                clut(clutSection.start + 20, grid, strides, width, input)
             } else input
             if (m != null && matrix != null) {
                 for (i in m.indices) output[i] = m[i].apply(output[i])
@@ -444,19 +446,25 @@ private class IccData(private val bytes: ByteArray) {
         return size
     }
 
-    private fun clut(start: Int, grid: IntArray, width: Int, input: DoubleArray): DoubleArray {
-        var offset = start
-        var stride = 3 * width
+    private fun clutStrides(grid: IntArray, width: Int): IntArray {
         val strides = IntArray(grid.size)
+        var stride = 3 * width
+        for (i in grid.indices.reversed()) {
+            strides[i] = stride
+            stride *= grid[i]
+        }
+        return strides
+    }
+
+    private fun clut(start: Int, grid: IntArray, strides: IntArray, width: Int, input: DoubleArray): DoubleArray {
+        var offset = start
         val fractions = DoubleArray(grid.size)
         for (i in grid.indices.reversed()) {
             if (!input[i].isFinite()) return doubleArrayOf(Double.NaN, 0.0, 0.0)
             val position = input[i].coerceIn(0.0, 1.0) * (grid[i] - 1)
             val lower = position.toInt().coerceAtMost(grid[i] - 2)
-            offset += lower * stride
-            strides[i] = stride
+            offset += lower * strides[i]
             fractions[i] = position - lower
-            stride *= grid[i]
         }
         // Walk the cell's simplex from its lower corner. Sorting by fractional distance
         // needs only one additional vertex per channel, even for multi-ink profiles.

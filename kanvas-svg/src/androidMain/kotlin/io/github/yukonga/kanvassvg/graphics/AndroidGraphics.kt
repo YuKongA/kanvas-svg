@@ -103,6 +103,18 @@ internal actual class Canvas(internal val native: AndroidCanvas) {
         native.drawPath(path.native, resolved)
     }
 
+    @Suppress("DEPRECATION")
+    actual fun drawRect(left: Float, top: Float, right: Float, bottom: Float, paint: Paint) {
+        val resolved = nativePaint(paint) {
+            if (paint.style == Paint.Style.FILL) AndroidRectF(left, top, right, bottom) else {
+                val stroke = AndroidPath().apply { addRect(left, top, right, bottom, AndroidPath.Direction.CW) }
+                val outline = AndroidPath().also { paint.native.getFillPath(stroke, it) }
+                AndroidRectF().also { outline.computeBounds(it, true) }
+            }
+        } ?: return
+        native.drawRect(left, top, right, bottom, resolved)
+    }
+
     internal inline fun nativePaint(paint: Paint, bounds: () -> AndroidRectF): AndroidPaint? {
         val shader = paint.shader
         if (shader == null || shader.native != null) return paint.native

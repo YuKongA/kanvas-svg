@@ -2238,7 +2238,7 @@ internal class SvgForeignContent(
 
     private fun paintRect(left: Float, top: Float, right: Float, bottom: Float, color: Int) {
         paint.color = color
-        canvas.drawPath(Path().apply { addRect(left, top, right, bottom, Path.Direction.CW) }, paint)
+        canvas.drawRect(left, top, right, bottom, paint)
     }
 
     private fun margins(style: SvgStyle, width: Float): Edges {

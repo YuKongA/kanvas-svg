@@ -156,7 +156,9 @@ private class ColorVector(val x: Double, val y: Double, val z: Double) {
 }
 
 // Polar spaces carry a missing hue for achromatic colors. The other endpoint supplies it.
-private class MixChannels(val a: Double, val b: Double, val c: Double)
+internal class MixChannels(val a: Double, val b: Double, val c: Double)
+
+internal fun precomputeMixChannels(color: Int, space: String): MixChannels = mixChannels(color, space)
 
 private fun mixChannels(color: Int, space: String): MixChannels {
     val r = Color.red(color) / 255.0
@@ -228,13 +230,35 @@ internal fun svgMixColors(
     if (!polar && (hueMethod != null || space !in rectangularMixSpaces)) return null
     val total = firstWeight + secondWeight
     if (total <= 0.0) return null
-    val left = firstWeight * Color.alpha(first)
-    val right = secondWeight * Color.alpha(second)
+    val firstAlpha = Color.alpha(first)
+    val secondAlpha = Color.alpha(second)
+    if (firstWeight * firstAlpha + secondWeight * secondAlpha == 0.0) return Color.TRANSPARENT
+    return svgMixPrecomputed(
+        space, hueMethod, firstAlpha, secondAlpha,
+        mixChannels(first, space), mixChannels(second, space),
+        firstWeight, secondWeight,
+    )
+}
+
+internal fun svgMixPrecomputed(
+    space: String,
+    hueMethod: String?,
+    firstAlpha: Int,
+    secondAlpha: Int,
+    start: MixChannels,
+    end: MixChannels,
+    firstWeight: Double,
+    secondWeight: Double,
+): Int? {
+    val polar = space in polarMixSpaces
+    if (!polar && (hueMethod != null || space !in rectangularMixSpaces)) return null
+    val total = firstWeight + secondWeight
+    if (total <= 0.0) return null
+    val left = firstWeight * firstAlpha
+    val right = secondWeight * secondAlpha
     if (left + right == 0.0) return Color.TRANSPARENT
     val alpha = (left + right) / (255.0 * maxOf(1.0, total))
     fun mix(a: Double, b: Double) = (a * left + b * right) / (left + right)
-    val start = mixChannels(first, space)
-    val end = mixChannels(second, space)
     val a = mix(start.a, end.a)
     val b = mix(start.b, end.b)
     val c = if (!polar) mix(start.c, end.c) else {
