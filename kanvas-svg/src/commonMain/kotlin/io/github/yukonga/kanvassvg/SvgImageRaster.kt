@@ -1,13 +1,46 @@
 package io.github.yukonga.kanvassvg
 
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 
-/** Rendered pixels and layout dimensions in CSS pixels. */
+/** A clickable `<a>` link region in CSS layout coordinates of the rendered SVG. */
+public class SvgLinkRegion(
+    public val href: String,
+    public val bounds: SvgRect,
+    public val baseUri: String? = null,
+) {
+    /** Returns true when `(x, y)` in layout coordinates lies within this link's bounding box. */
+    public fun contains(x: Float, y: Float): Boolean =
+        bounds.width > 0f && bounds.height > 0f &&
+            x >= bounds.minX && x <= bounds.minX + bounds.width &&
+            y >= bounds.minY && y <= bounds.minY + bounds.height
+
+    override fun equals(other: Any?): Boolean =
+        this === other || other is SvgLinkRegion &&
+            href == other.href && bounds == other.bounds && baseUri == other.baseUri
+
+    override fun hashCode(): Int {
+        var result = href.hashCode()
+        result = 31 * result + bounds.hashCode()
+        result = 31 * result + (baseUri?.hashCode() ?: 0)
+        return result
+    }
+
+    override fun toString(): String = "SvgLinkRegion(href=$href, bounds=$bounds, baseUri=$baseUri)"
+}
+
+/** Rendered pixels, CSS layout dimensions, and clickable `<a>` link regions in layout coordinates. */
 public class SvgImageRaster internal constructor(
     public val bitmap: ImageBitmap,
     public val width: Int,
     public val height: Int,
-)
+    public val linkRegions: List<SvgLinkRegion> = emptyList(),
+) {
+    /** Returns the topmost clickable `<a>` region containing `(x, y)` in CSS layout coordinates, or null. */
+    public fun hitTest(x: Float, y: Float): SvgLinkRegion? = linkRegions.lastOrNull { it.contains(x, y) }
+}
 
 /** Positive layout dimensions in CSS pixels. */
 public class SvgSize(public val width: Int, public val height: Int) {
@@ -187,6 +220,11 @@ public class SvgRenderOptions private constructor(
     public val styleSheetLoader: SvgStyleSheetLoader?,
     public val additionalCss: String?,
     public val defaultFontFamily: String?,
+    public val renderDpi: Float,
+    public val viewBox: SvgRect?,
+    public val preserveAspectRatio: String?,
+    public val targetId: String?,
+    public val softwareFiltering: Boolean,
 ) {
     /** Creates a mutable [Builder] pre-populated with this instance's values. */
     public fun newBuilder(): Builder = Builder(this)
@@ -203,7 +241,12 @@ public class SvgRenderOptions private constructor(
             fontResolver == other.fontResolver &&
             styleSheetLoader == other.styleSheetLoader &&
             additionalCss == other.additionalCss &&
-            defaultFontFamily == other.defaultFontFamily
+            defaultFontFamily == other.defaultFontFamily &&
+            renderDpi == other.renderDpi &&
+            viewBox == other.viewBox &&
+            preserveAspectRatio == other.preserveAspectRatio &&
+            targetId == other.targetId &&
+            softwareFiltering == other.softwareFiltering
 
     override fun hashCode(): Int {
         var result = viewport.hashCode()
@@ -217,13 +260,19 @@ public class SvgRenderOptions private constructor(
         result = 31 * result + styleSheetLoader.hashCode()
         result = 31 * result + additionalCss.hashCode()
         result = 31 * result + defaultFontFamily.hashCode()
+        result = 31 * result + renderDpi.hashCode()
+        result = 31 * result + (viewBox?.hashCode() ?: 0)
+        result = 31 * result + (preserveAspectRatio?.hashCode() ?: 0)
+        result = 31 * result + (targetId?.hashCode() ?: 0)
+        result = 31 * result + softwareFiltering.hashCode()
         return result
     }
 
     override fun toString(): String =
         "SvgRenderOptions(viewport=$viewport, maxLayoutSide=$maxLayoutSide, maxRasterSide=$maxRasterSide, " +
             "maxRasterScale=$maxRasterScale, darkMode=$darkMode, fragment=$fragment, " +
-            "defaultFontFamily=$defaultFontFamily)"
+            "defaultFontFamily=$defaultFontFamily, renderDpi=$renderDpi, viewBox=$viewBox, " +
+            "preserveAspectRatio=$preserveAspectRatio, targetId=$targetId, softwareFiltering=$softwareFiltering)"
 
     public class Builder() {
         /** Explicit CSS layout viewport. Percentages and media queries use this viewport when set. */
@@ -259,6 +308,21 @@ public class SvgRenderOptions private constructor(
         /** Font family inherited by the root document when it supplies none. Use `serif` for the AndroidSVG default. */
         public var defaultFontFamily: String? = null
 
+        /** Dots-per-inch factor used to convert physical CSS units (`in`, `cm`, `mm`, `q`, `pt`, `pc`). Defaults to 96 DPI. */
+        public var renderDpi: Float = DEFAULT_RENDER_DPI
+
+        /** Optional override for the root `<svg>` `viewBox`. Ignored when [fragment] selects a `<view>` or `svgView(viewBox(...))`. */
+        public var viewBox: SvgRect? = null
+
+        /** Optional override for the root `<svg>` `preserveAspectRatio` (e.g. `"xMidYMid meet"` or `"none"`). */
+        public var preserveAspectRatio: String? = null
+
+        /** Optional element ID treated as matching the CSS `:target` pseudo-class independently of [fragment]. */
+        public var targetId: String? = null
+
+        /** Forces deterministic CPU software filtering instead of GPU or native filter pipelines. */
+        public var softwareFiltering: Boolean = false
+
         internal constructor(source: SvgRenderOptions) : this() {
             viewport = source.viewport
             maxLayoutSide = source.maxLayoutSide
@@ -271,6 +335,11 @@ public class SvgRenderOptions private constructor(
             styleSheetLoader = source.styleSheetLoader
             additionalCss = source.additionalCss
             defaultFontFamily = source.defaultFontFamily
+            renderDpi = source.renderDpi
+            viewBox = source.viewBox
+            preserveAspectRatio = source.preserveAspectRatio
+            targetId = source.targetId
+            softwareFiltering = source.softwareFiltering
         }
 
         public fun build(): SvgRenderOptions {
@@ -278,6 +347,9 @@ public class SvgRenderOptions private constructor(
             require(maxRasterSide > 0) { "maxRasterSide must be positive: $maxRasterSide" }
             require(maxRasterScale.isFinite() && maxRasterScale > 0f) {
                 "maxRasterScale must be finite and positive: $maxRasterScale"
+            }
+            require(renderDpi.isFinite() && renderDpi > 0f) {
+                "renderDpi must be finite and positive: $renderDpi"
             }
             return SvgRenderOptions(
                 viewport = viewport,
@@ -291,6 +363,11 @@ public class SvgRenderOptions private constructor(
                 styleSheetLoader = styleSheetLoader,
                 additionalCss = additionalCss,
                 defaultFontFamily = defaultFontFamily,
+                renderDpi = renderDpi,
+                viewBox = viewBox,
+                preserveAspectRatio = preserveAspectRatio,
+                targetId = targetId,
+                softwareFiltering = softwareFiltering,
             )
         }
     }
@@ -299,6 +376,7 @@ public class SvgRenderOptions private constructor(
         public const val DEFAULT_MAX_LAYOUT_SIDE: Int = 4096
         public const val DEFAULT_MAX_RASTER_SIDE: Int = 2048
         public const val DEFAULT_MAX_RASTER_SCALE: Float = 2f
+        public const val DEFAULT_RENDER_DPI: Float = 96f
         public val Default: SvgRenderOptions = Builder().build()
     }
 }
@@ -323,6 +401,18 @@ public class ParsedSvgDocument internal constructor(
     /** Valid root `viewBox` rectangle, or null if absent or invalid. */
     public val viewBox: SvgRect? get() = metrics.viewBox
 
+    /** Text content of the first direct `<title>` child of the root `<svg>`, or null if absent. */
+    public val title: String? get() = metrics.title
+
+    /** Text content of the first direct `<desc>` child of the root `<svg>`, or null if absent. */
+    public val description: String? get() = metrics.description
+
+    /** The `version` attribute on the root `<svg>` element, or null if absent. */
+    public val svgVersion: String? get() = metrics.svgVersion
+
+    /** IDs of all `<view>` elements declared in this SVG document. */
+    public val viewIds: Set<String> get() = metrics.viewIds
+
     /**
      * Renders a new bitmap using [options], returning a detailed [SvgResult].
      * Resource callbacks, budgets, and styling state are scoped to this call.
@@ -337,7 +427,7 @@ public class ParsedSvgDocument internal constructor(
                     "Viewport ${size.width}x${size.height} exceeds maxLayoutSide ${options.maxLayoutSide}",
                 )
             }
-            SvgViewport(size.width.toFloat(), size.height.toFloat())
+            SvgViewport(size.width.toFloat(), size.height.toFloat(), dpi = options.renderDpi)
         }
         val fonts = if (parseOptions.input == SvgInput.Static) {
             options.fontResolver?.let { SvgFontResources(it, parseOptions.maxBytes) }
@@ -358,6 +448,11 @@ public class ParsedSvgDocument internal constructor(
                 styleSheetLoader = options.styleSheetLoader?.let { loader -> loader::load },
                 additionalCss = options.additionalCss,
                 defaultFontFamily = options.defaultFontFamily,
+                renderDpi = options.renderDpi,
+                viewBoxOverride = options.viewBox,
+                preserveAspectRatioOverride = options.preserveAspectRatio,
+                targetId = options.targetId,
+                softwareFiltering = options.softwareFiltering,
             )
         } finally {
             fonts?.close()
@@ -367,7 +462,70 @@ public class ParsedSvgDocument internal constructor(
     /** Convenience overload of [renderResult] returning the rendered [SvgImageRaster] or null on failure. */
     public fun render(options: SvgRenderOptions = SvgRenderOptions.Default): SvgImageRaster? =
         renderResult(options).getOrNull()
+
+    /**
+     * Draws this SVG directly onto a Compose [ComposeCanvas] within [size], keeping vector paths,
+     * gradients, clips, text, and eligible filters on the active GPU/native canvas pipeline
+     * without allocating a full-document output bitmap.
+     *
+     * Returns clickable `<a>` link regions in the caller's coordinate space (`0..size.width`, `0..size.height`).
+     */
+    public fun drawResult(
+        canvas: ComposeCanvas,
+        size: Size,
+        options: SvgRenderOptions = SvgRenderOptions.Default,
+    ): SvgResult<List<SvgLinkRegion>> {
+        val explicitViewport = options.viewport
+        val viewport = if (explicitViewport == null) null else {
+            if (explicitViewport.width > options.maxLayoutSide || explicitViewport.height > options.maxLayoutSide) {
+                return SvgResult.Failure(
+                    SvgFailureReason.InvalidOptions,
+                    "Viewport ${explicitViewport.width}x${explicitViewport.height} exceeds maxLayoutSide ${options.maxLayoutSide}",
+                )
+            }
+            SvgViewport(explicitViewport.width.toFloat(), explicitViewport.height.toFloat(), dpi = options.renderDpi)
+        }
+        val fonts = if (parseOptions.input == SvgInput.Static) {
+            options.fontResolver?.let { SvgFontResources(it, parseOptions.maxBytes) }
+        } else null
+        return try {
+            drawSvgToCanvasResult(
+                document = document,
+                composeCanvas = canvas,
+                targetWidth = size.width,
+                targetHeight = size.height,
+                maxBytes = parseOptions.maxBytes,
+                maxSide = options.maxLayoutSide,
+                rasterSide = options.maxRasterSide,
+                input = parseOptions.input,
+                fragment = options.fragment,
+                documentViewport = viewport,
+                imageResolver = options.imageResolver,
+                darkMode = options.darkMode,
+                fonts = fonts,
+                styleSheetLoader = options.styleSheetLoader?.let { loader -> loader::load },
+                additionalCss = options.additionalCss,
+                defaultFontFamily = options.defaultFontFamily,
+                renderDpi = options.renderDpi,
+                viewBoxOverride = options.viewBox,
+                preserveAspectRatioOverride = options.preserveAspectRatio,
+                targetId = options.targetId,
+                softwareFiltering = options.softwareFiltering,
+            )
+        } finally {
+            fonts?.close()
+        }
+    }
 }
+
+/**
+ * Draws [document] directly into this [DrawScope] using its current [DrawScope.size],
+ * executing directly on the active GPU/native Compose canvas.
+ */
+public fun DrawScope.drawSvg(
+    document: ParsedSvgDocument,
+    options: SvgRenderOptions = SvgRenderOptions.Default,
+): SvgResult<List<SvgLinkRegion>> = document.drawResult(drawContext.canvas, size, options)
 
 /**
  * Parses SVG, or SVGZ in [SvgInput.Static] mode, returning a detailed [SvgResult].

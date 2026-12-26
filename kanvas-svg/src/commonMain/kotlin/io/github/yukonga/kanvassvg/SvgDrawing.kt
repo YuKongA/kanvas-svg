@@ -1,5 +1,6 @@
 package io.github.yukonga.kanvassvg
 
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import io.github.yukonga.kanvassvg.graphics.Bitmap
 import io.github.yukonga.kanvassvg.graphics.BitmapShader
 import io.github.yukonga.kanvassvg.graphics.BlendMode
@@ -24,10 +25,26 @@ internal class SvgDocumentMetrics(
     val intrinsicWidth: Float,
     val intrinsicHeight: Float,
     val viewBox: SvgRect?,
+    val title: String?,
+    val description: String?,
+    val svgVersion: String?,
+    val viewIds: Set<String>,
 )
 
 private fun imageDimension(style: SvgStyle, name: String, relative: Float, viewport: SvgViewport? = null): Float? =
     svgGeometrySize(style[name], relative, Float.NaN, fontSize(style), viewport).takeUnless(Float::isNaN)
+
+private fun directDescriptiveText(root: SvgNode, tagName: String): String? {
+    val child = root.children.firstOrNull { it.name == tagName } ?: return null
+    val content = buildString {
+        fun collect(node: SvgNode) {
+            if (node.name == "#text") append(node.text)
+            else for (grandchild in node.children) collect(grandchild)
+        }
+        collect(child)
+    }.trim()
+    return content.takeIf(String::isNotEmpty)
+}
 
 internal fun measureSvgDocument(document: SvgDocument, input: SvgInput): SvgDocumentMetrics {
     val node = document.root
@@ -46,7 +63,48 @@ internal fun measureSvgDocument(document: SvgDocument, input: SvgInput): SvgDocu
     val intrinsicWidth = width ?: height?.let { if (ratio != null) it * ratio else null } ?: box?.width() ?: 300f
     val intrinsicHeight = height ?: width?.let { if (ratio != null) it / ratio else null } ?: box?.height() ?: 150f
     val viewBox = parsedBox?.let { SvgRect(it.left, it.top, it.width(), it.height()) }
-    return SvgDocumentMetrics(intrinsicWidth, intrinsicHeight, viewBox)
+    val viewIds = document.ids.entries.filter { it.value.name == "view" }.mapTo(LinkedHashSet()) { it.key }
+    return SvgDocumentMetrics(
+        intrinsicWidth = intrinsicWidth,
+        intrinsicHeight = intrinsicHeight,
+        viewBox = viewBox,
+        title = directDescriptiveText(node, "title"),
+        description = directDescriptiveText(node, "desc"),
+        svgVersion = node["version"]?.takeIf(String::isNotEmpty),
+        viewIds = viewIds,
+    )
+}
+
+internal fun resolveEffectiveView(
+    document: SvgDocument,
+    fragment: String?,
+    viewBoxOverride: SvgRect?,
+    preserveAspectRatioOverride: String?,
+    targetId: String?,
+): SvgView? {
+    val fragmentView = fragment?.takeUnless { it.isEmpty() || it == "#" }?.let(document::resolveView)
+    val parsedAspectRatio = preserveAspectRatioOverride?.let { raw ->
+        SvgAspectRatio.parse(raw) ?: throw SvgLimitException(
+            SvgFailureReason.InvalidOptions,
+            "Invalid preserveAspectRatio: $raw",
+        )
+    }
+    val overrideBox = viewBoxOverride?.let { box ->
+        if (!box.minX.isFinite() || !box.minY.isFinite() || !box.width.isFinite() || !box.height.isFinite() ||
+            box.width < 0f || box.height < 0f
+        ) {
+            throw SvgLimitException(SvgFailureReason.InvalidOptions, "Invalid viewBox override: $box")
+        }
+        RectF(box.minX, box.minY, box.minX + box.width, box.minY + box.height)
+    }
+    val effectiveTarget = if (targetId != null) document.ids[targetId] else fragmentView?.target
+    val effectiveBox = fragmentView?.box ?: overrideBox
+    val effectiveAspectRatio = fragmentView?.aspectRatio ?: parsedAspectRatio
+    val effectiveTransform = fragmentView?.transform
+    if (effectiveTarget == null && effectiveBox == null && effectiveAspectRatio == null && effectiveTransform == null) {
+        return null
+    }
+    return SvgView(effectiveTarget, effectiveBox, effectiveAspectRatio, effectiveTransform)
 }
 
 internal fun renderSvgRasterResult(
@@ -64,20 +122,26 @@ internal fun renderSvgRasterResult(
     styleSheetLoader: ((String) -> String?)? = null,
     additionalCss: String? = null,
     defaultFontFamily: String? = null,
+    renderDpi: Float = 96f,
+    viewBoxOverride: SvgRect? = null,
+    preserveAspectRatioOverride: String? = null,
+    targetId: String? = null,
+    softwareFiltering: Boolean = false,
 ): SvgResult<SvgImageRaster> = try {
     if (maxSide <= 0 || rasterSide <= 0 || !maxRasterScale.isFinite() || maxRasterScale <= 0f ||
+        !renderDpi.isFinite() || renderDpi <= 0f ||
         fragment != null && fragment.length > 65_536
     ) {
         throw SvgLimitException(SvgFailureReason.InvalidOptions, "Invalid SVG render options")
     }
     val static = input == SvgInput.Static
-    val view = fragment?.takeUnless { it.isEmpty() || it == "#" }?.let(document::resolveView)
+    val view = resolveEffectiveView(document, fragment, viewBoxOverride, preserveAspectRatioOverride, targetId)
     val styleSheets = if (static && (styleSheetLoader != null || additionalCss != null)) {
         SvgStyleSheets(document.styleSheetLinks, styleSheetLoader, additionalCss, maxBytes)
     } else null
     val renderer = SvgRenderer(document, rasterSide, maxBytes, SvgBudget(rasterSide, maxBytes), 0, view,
         imageResolver.takeIf { static }, darkMode, documentViewport, styleSheets, fonts.takeIf { static },
-        defaultFontFamily.takeIf { static }, input = input)
+        defaultFontFamily.takeIf { static }, input = input, renderDpi = renderDpi, softwareFiltering = softwareFiltering)
     try {
         val viewport = documentViewport?.let(renderer::documentRootViewport) ?: renderer.intrinsicViewport()
         val (width, height) = documentViewport ?: viewport
@@ -98,7 +162,14 @@ internal fun renderSvgRasterResult(
             val canvas = Canvas(bitmap)
             canvas.scale(bitmap.width / width, bitmap.height / height)
             renderer.drawRoot(canvas, viewport, bitmap)
-            SvgResult.Success(SvgImageRaster(bitmap.asImageBitmap(), width.roundToInt(), height.roundToInt())).also {
+            SvgResult.Success(
+                SvgImageRaster(
+                    bitmap = bitmap.asImageBitmap(),
+                    width = width.roundToInt(),
+                    height = height.roundToInt(),
+                    linkRegions = renderer.collectedLinkRegions(),
+                ),
+            ).also {
                 rendered = true
             }
         } finally {
@@ -117,11 +188,86 @@ internal fun renderSvgRasterResult(
     SvgResult.Failure(reason, message)
 }
 
+internal fun drawSvgToCanvasResult(
+    document: SvgDocument,
+    composeCanvas: ComposeCanvas,
+    targetWidth: Float,
+    targetHeight: Float,
+    maxBytes: Int,
+    maxSide: Int,
+    rasterSide: Int,
+    input: SvgInput,
+    fragment: String? = null,
+    documentViewport: SvgViewport? = null,
+    imageResolver: SvgImageResolver? = null,
+    darkMode: Boolean = false,
+    fonts: SvgFontResources? = null,
+    styleSheetLoader: ((String) -> String?)? = null,
+    additionalCss: String? = null,
+    defaultFontFamily: String? = null,
+    renderDpi: Float = 96f,
+    viewBoxOverride: SvgRect? = null,
+    preserveAspectRatioOverride: String? = null,
+    targetId: String? = null,
+    softwareFiltering: Boolean = false,
+): SvgResult<List<SvgLinkRegion>> = try {
+    if (maxSide <= 0 || rasterSide <= 0 || !renderDpi.isFinite() || renderDpi <= 0f ||
+        !targetWidth.isFinite() || !targetHeight.isFinite() || targetWidth <= 0f || targetHeight <= 0f ||
+        fragment != null && fragment.length > 65_536
+    ) {
+        throw SvgLimitException(SvgFailureReason.InvalidOptions, "Invalid SVG draw target or options")
+    }
+    val static = input == SvgInput.Static
+    val view = resolveEffectiveView(document, fragment, viewBoxOverride, preserveAspectRatioOverride, targetId)
+    val styleSheets = if (static && (styleSheetLoader != null || additionalCss != null)) {
+        SvgStyleSheets(document.styleSheetLinks, styleSheetLoader, additionalCss, maxBytes)
+    } else null
+    val targetMaxSide = ceil(maxOf(targetWidth.toDouble(), targetHeight.toDouble()))
+        .coerceAtMost(maxSide.toDouble() * 4.0)
+        .toInt()
+    val effectiveRasterSide = maxOf(rasterSide, targetMaxSide)
+    val renderer = SvgRenderer(document, effectiveRasterSide, maxBytes, SvgBudget(effectiveRasterSide, maxBytes), 0, view,
+        imageResolver.takeIf { static }, darkMode, documentViewport, styleSheets, fonts.takeIf { static },
+        defaultFontFamily.takeIf { static }, input = input, renderDpi = renderDpi, softwareFiltering = softwareFiltering)
+    try {
+        val viewport = documentViewport?.let(renderer::documentRootViewport) ?: renderer.intrinsicViewport()
+        val (width, height) = documentViewport ?: viewport
+        if (width > maxSide.toFloat() || height > maxSide.toFloat()) {
+            throw SvgLimitException(
+                SvgFailureReason.RenderLimitExceeded,
+                "SVG layout size ${width}x$height exceeds maxLayoutSide $maxSide",
+            )
+        }
+        require(width >= 1f && height >= 1f) { "SVG layout size is empty: ${width}x$height" }
+        val canvas = Canvas(composeCanvas, ceil(targetWidth).toInt().coerceAtLeast(1), ceil(targetHeight).toInt().coerceAtLeast(1))
+        val save = canvas.save()
+        try {
+            canvas.clipRect(0f, 0f, targetWidth, targetHeight)
+            canvas.scale(targetWidth / width, targetHeight / height)
+            renderer.drawRoot(canvas, viewport, bitmap = null, linkRegionsInDeviceSpace = true)
+        } finally {
+            canvas.restoreToCount(save)
+        }
+        SvgResult.Success(renderer.collectedLinkRegions())
+    } finally {
+        renderer.close()
+    }
+} catch (error: SvgLimitException) {
+    SvgResult.Failure(error.reason, error.message)
+} catch (error: IllegalArgumentException) {
+    val message = error.message
+    val reason = if (message != null && (message.contains("exceed", ignoreCase = true) || message.contains("budget", ignoreCase = true))) {
+        SvgFailureReason.RenderLimitExceeded
+    } else SvgFailureReason.RenderError
+    SvgResult.Failure(reason, message)
+}
+
 private class SvgDrawing(
     val canvas: Canvas, val viewport: SvgViewport, val deviceToRoot: Matrix? = null, val background: Bitmap? = null,
     val backgroundBounds: Path? = null,
     val backgroundUnderlay: SvgDrawing? = null,
     val target: Bitmap? = background,
+    val collectLinks: Boolean = false,
 ) {
     fun toRoot(): Matrix = Matrix().also { matrix ->
         canvas.getMatrix(matrix)
@@ -194,6 +340,8 @@ private class SvgRenderer(
     private val fonts: SvgFontResources? = null,
     private val defaultFontFamily: String? = null,
     private val input: SvgInput = SvgInput.Static,
+    private val renderDpi: Float = 96f,
+    private val softwareFiltering: Boolean = false,
 ) {
     private var styles = SvgStyles(document.root, view?.target, mediaViewport, darkMode, styleSheets, fonts, defaultFontFamily, ::loadWebFont)
     private val importedDocuments by lazy { HashMap<SvgDocument, String>() }
@@ -235,7 +383,12 @@ private class SvgRenderer(
         get() = styles.hasColorInterpolationDeclarations || hasExternalColorInterpolation ||
             (imageResolver != null && styles.hasExternalNodeReferences)
     private val rootRasterMatrix = Matrix()
+    private val rootRasterInverse = Matrix()
+    private var hasRootRasterInverse = false
+    private var linkRegions: ArrayList<SvgLinkRegion>? = null
     private lateinit var rootViewportRect: RectF
+
+    fun collectedLinkRegions(): List<SvgLinkRegion> = linkRegions?.toList().orEmpty()
     private var imageViewBox: RectF? = null
     private var stretchImageViewBox = false
     private var constrainedRootMatrix: Matrix? = null
@@ -257,7 +410,13 @@ private class SvgRenderer(
         openTextRuns = null
     }
 
-    fun drawRoot(canvas: Canvas, viewport: SvgViewport, bitmap: Bitmap? = null, stretchImage: Boolean = false) {
+    fun drawRoot(
+        canvas: Canvas,
+        viewport: SvgViewport,
+        bitmap: Bitmap? = null,
+        stretchImage: Boolean = false,
+        linkRegionsInDeviceSpace: Boolean = false,
+    ) {
         if (mediaViewport == null || imageDepth > 0 && mediaViewport != viewport) {
             mediaViewport = viewport
             if (styles.hasMediaQueries) {
@@ -268,9 +427,15 @@ private class SvgRenderer(
             }
         }
         canvas.getMatrix(rootRasterMatrix)
+        hasRootRasterInverse = if (linkRegionsInDeviceSpace) {
+            rootRasterInverse.setScale(1f, 1f)
+            true
+        } else {
+            rootRasterMatrix.invert(rootRasterInverse)
+        }
         val root = document.root
         val rootStyle = definition(root)
-        val rootViewport = viewport.copy(rootFontSize = rootStyle.rootFontSize)
+        val rootViewport = viewport.copy(rootFontSize = rootStyle.rootFontSize, dpi = renderDpi)
         val background = bitmap?.takeIf { rootStyle["enable-background"] == "new" }
         rootViewportRect = RectF(0f, 0f, viewport.width, viewport.height)
         imageViewBox = if (imageDepth > 0 && view?.box == null && readViewBox(root["viewBox"]) == null) {
@@ -278,7 +443,12 @@ private class SvgRenderer(
         } else null
         stretchImageViewBox = stretchImage || imageViewBox != null
         constrainedRootMatrix = null
-        draw(root, SvgDrawing(canvas, rootViewport, background = background, target = bitmap), null, rootViewportRect)
+        draw(
+            root,
+            SvgDrawing(canvas, rootViewport, background = background, target = bitmap, collectLinks = imageDepth == 0),
+            null,
+            rootViewportRect,
+        )
     }
 
     private fun applyTransformReference(drawing: SvgDrawing, offset: SvgPoint): Boolean {
@@ -307,13 +477,15 @@ private class SvgRenderer(
         val parsedBox = readViewBox(viewBox)
         // SVG 2 §8.6 treats negative viewBox dimensions as if the attribute were absent.
         require(input != SvgInput.Readme || viewBox == null || parsedBox != null) { "Invalid SVG root viewBox" }
+        val dpiViewport = SvgViewport(0f, 0f, dpi = renderDpi)
         val box = (view?.box ?: parsedBox)?.takeUnless(RectF::isEmpty)
-        val width = imageDimension(style, "width", Float.NaN)
-        val height = imageDimension(style, "height", Float.NaN)
+        val width = imageDimension(style, "width", Float.NaN, dpiViewport)
+        val height = imageDimension(style, "height", Float.NaN, dpiViewport)
         val ratio = box?.let { it.width() / it.height() }
         return SvgViewport(
             width ?: height?.let { if (ratio != null) it * ratio else null } ?: box?.width() ?: 300f,
             height ?: width?.let { if (ratio != null) it / ratio else null } ?: box?.height() ?: 150f,
+            dpi = renderDpi,
         )
     }
 
@@ -687,7 +859,8 @@ private class SvgRenderer(
             }
             val background = bitmap.takeIf { drawing.background != null }
             draw(SvgDrawing(canvas, drawing.viewport, deviceToRoot, background,
-                backgroundUnderlay = drawing.takeIf { background != null }, target = bitmap))
+                backgroundUnderlay = drawing.takeIf { background != null }, target = bitmap,
+                collectLinks = drawing.collectLinks))
             if (linear) {
                 val target = checkNotNull(drawing.target)
                 val width = bitmap.width
@@ -755,7 +928,7 @@ private class SvgRenderer(
                                 transform(Matrix().also(canvas::getMatrix))
                             }
                         }
-                        val target = SvgDrawing(canvas, drawing.viewport, deviceToRoot, bitmap, capture)
+                        val target = SvgDrawing(canvas, drawing.viewport, deviceToRoot, bitmap, capture, collectLinks = drawing.collectLinks)
                         drawContent(node, style, target, shape, text, viewportOverride, shapeOpacity, backgroundEstablished = true)
                         drawing.canvas.saved {
                             drawing.canvas.setMatrix(null)
@@ -785,7 +958,8 @@ private class SvgRenderer(
                         drawing.canvas.concat(viewportMatrix(viewport, box, viewportAspectRatio(node, viewportOverride)))
                         activeView(node, viewportOverride)?.transform?.let(drawing.canvas::concat)
                         val inner = SvgDrawing(drawing.canvas, innerViewport(viewport, box, drawing.viewport), drawing.deviceToRoot,
-                            drawing.background, drawing.backgroundBounds, drawing.backgroundUnderlay, drawing.target)
+                            drawing.background, drawing.backgroundBounds, drawing.backgroundUnderlay, drawing.target,
+                            collectLinks = drawing.collectLinks)
                         drawChildren(node, style, inner)
                     }
                 }
@@ -799,8 +973,39 @@ private class SvgRenderer(
                 "image" -> if (visible) drawImage(node, style, drawing)
                 "foreignObject" -> drawForeignObject(node, style, drawing, requireNotNull(viewportOverride))
                 "switch" -> switchChild(node)?.let { draw(it, drawing, style) }
-                "g", "a", "marker", "pattern", "mask", "glyph", "missing-glyph" -> drawChildren(node, style, drawing)
+                "a" -> {
+                    recordLinkRegion(node, style, drawing, visible)
+                    drawChildren(node, style, drawing)
+                }
+                "g", "marker", "pattern", "mask", "glyph", "missing-glyph" -> drawChildren(node, style, drawing)
             }
+        }
+    }
+
+    private fun recordLinkRegion(node: SvgNode, style: SvgStyle, drawing: SvgDrawing, visible: Boolean) {
+        if (!drawing.collectLinks || !visible || !hasRootRasterInverse) return
+        val href = node["href"]?.takeIf(String::isNotEmpty) ?: return
+        if (style["pointer-events"]?.equals("none", ignoreCase = true) == true) return
+        val bounds = localBounds(node, style, drawing.viewport) ?: return
+        if (bounds.isEmpty || !bounds.left.isFinite() || !bounds.top.isFinite() ||
+            !bounds.right.isFinite() || !bounds.bottom.isFinite()
+        ) return
+        val mapped = RectF(bounds)
+        val toLayout = drawing.toRoot().apply { postConcat(rootRasterInverse) }
+        toLayout.mapRect(mapped)
+        if (mapped.isEmpty || !mapped.left.isFinite() || !mapped.top.isFinite() ||
+            !mapped.right.isFinite() || !mapped.bottom.isFinite()
+        ) return
+        val baseUri = resolveBase(node.xmlBase, stylesFor(node).sourceDocument)
+        val regions = linkRegions ?: ArrayList<SvgLinkRegion>().also { linkRegions = it }
+        if (regions.size < SVG_MAX_WORK) {
+            regions.add(
+                SvgLinkRegion(
+                    href = href,
+                    bounds = SvgRect(mapped.left, mapped.top, mapped.width(), mapped.height()),
+                    baseUri = baseUri,
+                ),
+            )
         }
     }
 
@@ -1160,7 +1365,11 @@ private class SvgRenderer(
     ) {
         path.fillType = fillType(style["fill-rule"])
         val canvas = drawing.canvas
-        val rendering = if (shape != null) style["shape-rendering"] else null
+        val rendering = when {
+            shape != null -> style["shape-rendering"]
+            textRun != null -> style["text-rendering"]
+            else -> null
+        }
         val paint = Paint(when (rendering) {
             "crispedges", "optimizespeed" -> Paint.FILTER_BITMAP_FLAG
             else -> Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
@@ -1767,6 +1976,72 @@ private class SvgRenderer(
                     }
                 }
             }
+            if (drawing.canvas.isHardwareAccelerated && !softwareFiltering && mask == null &&
+                drawing.background == null && filter?.size == 1
+            ) {
+                val stage = filter[0]
+                val reference = stage.node
+                val directDrawn = if (reference == null) {
+                    tryDrawWithPlatformCssFilter(
+                        canvas = drawing.canvas,
+                        region = region,
+                        functions = stage.functions,
+                        alpha = alpha,
+                        blend = blend,
+                        budget = budget.filterWork,
+                    ) { targetCanvas, deviceToParent ->
+                        val mappedToRoot = if (deviceToParent == null) drawing.deviceToRoot else Matrix(deviceToParent).apply {
+                            drawing.deviceToRoot?.let(::postConcat)
+                        }
+                        drawSource(SvgDrawing(targetCanvas, drawing.viewport, mappedToRoot, collectLinks = drawing.collectLinks))
+                    }
+                } else {
+                    val matrix = Matrix().also(drawing.canvas::getMatrix)
+                    val axes = floatArrayOf(1f, 0f, 0f, 1f)
+                    matrix.mapVectors(axes)
+                    val scaleX = hypot(axes[0], axes[1])
+                    val scaleY = hypot(axes[2], axes[3])
+                    val objectUnits = reference["primitiveUnits"] == "objectBoundingBox"
+                    val primitiveX = if (objectUnits) bounds.width() else 1f
+                    val primitiveY = if (objectUnits) bounds.height() else 1f
+                    val deviceW = ceil(region.width() * scaleX).toInt()
+                    val deviceH = ceil(region.height() * scaleY).toInt()
+                    val compiled = if (scaleX.isFinite() && scaleY.isFinite() && scaleX > 0f && scaleY > 0f &&
+                        deviceW > 0 && deviceH > 0
+                    ) {
+                        compilePlatformSvgFilter(
+                            filter = reference,
+                            surfaceWidth = deviceW,
+                            surfaceHeight = deviceH,
+                            unitX = (scaleX * primitiveX).toDouble(),
+                            unitY = (scaleY * primitiveY).toDouble(),
+                            originX = (((if (objectUnits) bounds.left else 0f) - region.left) * scaleX).toDouble(),
+                            originY = (((if (objectUnits) bounds.top else 0f) - region.top) * scaleY).toDouble(),
+                            relativeWidth = if (objectUnits) 1f else drawing.viewport.width,
+                            relativeHeight = if (objectUnits) 1f else drawing.viewport.height,
+                            viewport = drawing.viewport,
+                            styleOf = ::definition,
+                            colorFor = ::styleColor,
+                        )
+                    } else null
+                    compiled != null && tryDrawWithPlatformSvgFilter(
+                        canvas = drawing.canvas,
+                        region = region,
+                        graph = compiled,
+                        scaleX = scaleX,
+                        scaleY = scaleY,
+                        alpha = alpha,
+                        blend = blend,
+                        budget = budget.filterWork,
+                    ) { targetCanvas, deviceToParent ->
+                        val mappedToRoot = if (deviceToParent == null) drawing.deviceToRoot else Matrix(deviceToParent).apply {
+                            drawing.deviceToRoot?.let(::postConcat)
+                        }
+                        drawSource(SvgDrawing(targetCanvas, drawing.viewport, mappedToRoot, collectLinks = drawing.collectLinks))
+                    }
+                }
+                if (directDrawn) return
+            }
             val sourceMatrix = Matrix()
             // A mask needs coverage at the destination pixels. A filter can require its own sampling grid.
             val deviceRegion = if (filter == null) deviceLayerBounds(drawing.canvas, sourceMatrix, region) else null
@@ -1786,7 +2061,8 @@ private class SvgRenderer(
                 sourceToRoot.postConcat(drawing.toRoot())
                 val underlay = drawing.takeIf { it.background != null }
                 drawSource(SvgDrawing(source.canvas, drawing.viewport, sourceToRoot,
-                    background = if (underlay != null) source.bitmap else null, backgroundUnderlay = underlay, target = source.bitmap))
+                    background = if (underlay != null) source.bitmap else null, backgroundUnderlay = underlay, target = source.bitmap,
+                    collectLinks = drawing.collectLinks))
                 for ((index, stage) in filter.orEmpty().withIndex()) {
                     if (index > 0) {
                         val next = filterSurface(drawing.canvas, stage.region, stage.node) ?: return
@@ -1804,7 +2080,10 @@ private class SvgRenderer(
                     }
                     val reference = stage.node
                     if (reference == null) {
-                        result = svgFilterFunctions(stage.functions, source.bitmap, source.scaleX, source.scaleY, budget.filterWork)
+                        result = svgFilterFunctions(
+                            stage.functions, source.bitmap, source.scaleX, source.scaleY, budget.filterWork,
+                            softwareFiltering = softwareFiltering,
+                        )
                         continue
                     }
                     val objectUnits = reference["primitiveUnits"] == "objectBoundingBox"
@@ -1858,6 +2137,7 @@ private class SvgRenderer(
                                 }
                             } else null
                         },
+                        softwareFiltering = softwareFiltering,
                     )
                 }
                 if (mask != null) {

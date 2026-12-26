@@ -1,5 +1,6 @@
 package io.github.yukonga.kanvassvg.graphics
 
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.ImageBitmap
 
 internal expect class Bitmap {
@@ -19,9 +20,13 @@ internal expect class Bitmap {
     }
 }
 
-internal expect class Canvas(bitmap: Bitmap) {
+internal expect class Canvas {
+    constructor(bitmap: Bitmap)
+    constructor(composeCanvas: ComposeCanvas, width: Int, height: Int)
+
     val width: Int
     val height: Int
+    val isHardwareAccelerated: Boolean
     val saveCount: Int
     val clipBounds: Rect
 

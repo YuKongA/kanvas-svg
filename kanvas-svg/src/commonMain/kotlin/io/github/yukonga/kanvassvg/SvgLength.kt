@@ -80,12 +80,12 @@ private fun resolveLength(
     "vh", "svh", "lvh", "dvh", "vb", "svb", "lvb", "dvb" -> number / 100f * (viewport?.cssHeight ?: Float.NaN)
     "vmin", "svmin", "lvmin", "dvmin" -> number / 100f * (viewport?.let { minOf(it.cssWidth, it.cssHeight) } ?: Float.NaN)
     "vmax", "svmax", "lvmax", "dvmax" -> number / 100f * (viewport?.let { maxOf(it.cssWidth, it.cssHeight) } ?: Float.NaN)
-    "in" -> number * 96f
-    "cm" -> number * (96f / 2.54f)
-    "mm" -> number * (96f / 25.4f)
-    "q" -> number * (96f / 101.6f)
-    "pt" -> number * (96f / 72f)
-    "pc" -> number * 16f
+    "in" -> number * (viewport?.dpi ?: 96f)
+    "cm" -> number * ((viewport?.dpi ?: 96f) / 2.54f)
+    "mm" -> number * ((viewport?.dpi ?: 96f) / 25.4f)
+    "q" -> number * ((viewport?.dpi ?: 96f) / 101.6f)
+    "pt" -> number * ((viewport?.dpi ?: 96f) / 72f)
+    "pc" -> number * ((viewport?.dpi ?: 96f) / 6f)
     else -> null
 }
 

@@ -1,7 +1,9 @@
 package io.github.yukonga.kanvassvg.graphics
 
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asComposeImageBitmap
+import androidx.compose.ui.graphics.skiaCanvas
 import org.jetbrains.skia.Bitmap as SkBitmap
 import org.jetbrains.skia.Canvas as SkCanvas
 import org.jetbrains.skia.Codec
@@ -12,6 +14,7 @@ import org.jetbrains.skia.Data
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Image
 import org.jetbrains.skia.ImageInfo
+import org.jetbrains.skia.Matrix33
 import org.jetbrains.skia.Paint as SkPaint
 import org.jetbrains.skia.Rect as SkRect
 import org.jetbrains.skia.SamplingMode
@@ -118,11 +121,30 @@ internal actual class Bitmap(internal val native: SkBitmap) {
     }
 }
 
-internal actual class Canvas private constructor(internal val native: SkCanvas, private val bitmap: Bitmap) {
-    actual constructor(bitmap: Bitmap) : this(bitmap.newCanvas(), bitmap)
+internal actual class Canvas private constructor(
+    internal val native: SkCanvas,
+    private val ownsBitmap: Boolean,
+    private val canvasWidth: Int,
+    private val canvasHeight: Int,
+) {
+    private val baseMatrix: Matrix33 = if (ownsBitmap) Matrix33.IDENTITY else native.localToDeviceAsMatrix33
+    private val baseInverse: Matrix33 = if (ownsBitmap) Matrix33.IDENTITY else {
+        val inverse = Matrix()
+        if (Matrix(baseMatrix).invert(inverse)) inverse.native else Matrix33.IDENTITY
+    }
 
-    actual val width: Int get() = bitmap.width
-    actual val height: Int get() = bitmap.height
+    actual constructor(bitmap: Bitmap) : this(bitmap.newCanvas(), true, bitmap.width, bitmap.height)
+
+    actual constructor(composeCanvas: ComposeCanvas, width: Int, height: Int) : this(
+        composeCanvas.skiaCanvas,
+        ownsBitmap = false,
+        canvasWidth = width,
+        canvasHeight = height,
+    )
+
+    actual val width: Int get() = canvasWidth
+    actual val height: Int get() = canvasHeight
+    actual val isHardwareAccelerated: Boolean get() = !ownsBitmap
     actual val saveCount: Int get() = native.saveCount
     actual val clipBounds: Rect get() = native.localClipBounds.let {
         Rect(floor(it.left).toInt(), floor(it.top).toInt(), ceil(it.right).toInt(), ceil(it.bottom).toInt())
@@ -154,11 +176,19 @@ internal actual class Canvas private constructor(internal val native: SkCanvas, 
     actual fun scale(sx: Float, sy: Float) { native.scale(sx, sy) }
     actual fun rotate(degrees: Float) { native.rotate(degrees) }
     actual fun concat(matrix: Matrix) { native.concat(matrix.native) }
-    actual fun getMatrix(matrix: Matrix) { matrix.native = native.localToDeviceAsMatrix33 }
+
+    actual fun getMatrix(matrix: Matrix) {
+        val current = native.localToDeviceAsMatrix33
+        matrix.native = if (ownsBitmap) current else baseInverse.makeConcat(current)
+    }
 
     actual fun setMatrix(matrix: Matrix?) {
-        if (matrix == null) native.resetMatrix()
-        else native.setMatrix(matrix.native)
+        if (ownsBitmap) {
+            if (matrix == null) native.resetMatrix()
+            else native.setMatrix(matrix.native)
+        } else {
+            native.setMatrix(if (matrix == null) baseMatrix else baseMatrix.makeConcat(matrix.native))
+        }
     }
 
     actual fun drawPath(path: Path, paint: Paint) { native.drawPath(path.native, paint.native) }

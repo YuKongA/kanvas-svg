@@ -36,20 +36,53 @@ internal fun svgFilter(
     paintFor: ((stroke: Boolean) -> Bitmap?)? = null,
     backgroundFor: (() -> Bitmap?)? = null,
     colorFor: (SvgStyle, String) -> Int? = ::svgStyleColor,
-): Bitmap = FilterGraph(
-    source, unitX.toDouble(), unitY.toDouble(), budget,
-    primitiveOriginX.toDouble(), primitiveOriginY.toDouble(), relativeWidth, relativeHeight,
-    surfaceScaleX.toDouble(), surfaceScaleY.toDouble(), primitiveZScale.toDouble(), viewport,
-    imageFor, paintFor, backgroundFor, colorFor,
-).render(node, styleOf)
+    softwareFiltering: Boolean = false,
+): Bitmap {
+    if (!softwareFiltering) {
+        val compiled = compilePlatformSvgFilter(
+            filter = node,
+            surfaceWidth = source.width,
+            surfaceHeight = source.height,
+            unitX = unitX.toDouble(),
+            unitY = unitY.toDouble(),
+            originX = primitiveOriginX.toDouble(),
+            originY = primitiveOriginY.toDouble(),
+            relativeWidth = relativeWidth,
+            relativeHeight = relativeHeight,
+            viewport = viewport,
+            styleOf = styleOf,
+            colorFor = colorFor,
+        )
+        if (compiled != null) {
+            tryPlatformSvgFilter(compiled, source, budget)?.let { return it }
+        }
+    }
+    return FilterGraph(
+        source, unitX.toDouble(), unitY.toDouble(), budget,
+        primitiveOriginX.toDouble(), primitiveOriginY.toDouble(), relativeWidth, relativeHeight,
+        surfaceScaleX.toDouble(), surfaceScaleY.toDouble(), primitiveZScale.toDouble(), viewport,
+        imageFor, paintFor, backgroundFor, colorFor,
+    ).render(node, styleOf)
+}
 
 internal fun svgFilterFunctions(
-    functions: List<CssFilter.Function>, source: Bitmap, unitX: Float, unitY: Float, budget: SvgFilterBudget,
-): Bitmap = FilterGraph(source, unitX.toDouble(), unitY.toDouble(), budget).render(functions)
+    functions: List<CssFilter.Function>,
+    source: Bitmap,
+    unitX: Float,
+    unitY: Float,
+    budget: SvgFilterBudget,
+    softwareFiltering: Boolean = false,
+): Bitmap {
+    if (!softwareFiltering) {
+        tryPlatformCssFilter(functions, source, unitX, unitY, budget)?.let { return it }
+    }
+    return FilterGraph(source, unitX.toDouble(), unitY.toDouble(), budget).render(functions)
+}
 
 internal const val MAX_FILTER_STEPS = 128
 private const val MAX_MERGE_INPUTS = 128
-private const val MAX_FILTER_PIXELS = 4_194_304L
+internal const val MAX_FILTER_PIXELS = 4_194_304L
+internal const val MAX_PLATFORM_BLUR_SIGMA = 256f
 private const val MAX_FILTER_SAMPLES = 16_777_216L
 private const val MAX_FILTER_WORK = 256_000_000L
 private const val CHANNEL_MAX = 65535
@@ -72,8 +105,12 @@ internal class SvgFilterBudget(amount: Long = MAX_FILTER_WORK) {
         require(amount >= 0) { "Negative SVG filter work budget" }
     }
 
-    fun charge(amount: Long) {
+    fun check(amount: Long) {
         require(amount >= 0 && amount <= remaining) { "SVG filter work limit exceeded" }
+    }
+
+    fun charge(amount: Long) {
+        check(amount)
         remaining -= amount
     }
 }
@@ -1577,6 +1614,23 @@ private fun applyMatrix(matrix: DoubleArray, pixel: Long): Long {
 
 private fun matrixRow(matrix: DoubleArray, i: Int, r: Double, g: Double, b: Double, a: Double): Double =
     matrix[i] * r + matrix[i + 1] * g + matrix[i + 2] * b + matrix[i + 3] * a + matrix[i + 4]
+
+internal fun isFilterPrimitiveName(name: String): Boolean = filterPrimitiveArity(name) != null
+
+internal fun svgFilterNumber(node: SvgNode, name: String, default: Double = 0.0): Double = number(node, name, default)
+
+internal fun svgFilterPair(node: SvgNode, name: String, default: Double): Pair<Double, Double> = pair(node, name, default)
+
+internal fun svgColorMatrixValues(node: SvgNode): DoubleArray? = colorCoefficients(node)
+
+internal fun cssAdjustmentMatrixDouble(function: CssFilter.Adjustment): DoubleArray = adjustmentMatrix(function)
+
+internal fun svgTransferTable(node: SvgNode, childName: String): ByteArray? {
+    val func = node.children.lastOrNull { it.name == childName }?.let(::transferFunction) ?: return null
+    return ByteArray(256) { index ->
+        (func(index / 255.0).coerceIn(0.0, 1.0) * 255.0).roundToInt().toByte()
+    }
+}
 
 private fun transferFunction(node: SvgNode): ((Double) -> Double)? = when (node["type"]) {
     null, "identity" -> null

@@ -19,8 +19,10 @@ import android.graphics.Rect as AndroidRect
 import android.graphics.RectF as AndroidRectF
 import android.graphics.Shader as AndroidShader
 import android.os.Build
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.nativeCanvas
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -56,18 +58,56 @@ internal actual class Bitmap(internal val native: AndroidBitmap) {
     }
 }
 
-internal actual class Canvas(internal val native: AndroidCanvas) {
-    actual constructor(bitmap: Bitmap) : this(AndroidCanvas(bitmap.native))
+internal actual class Canvas private constructor(
+    internal val native: AndroidCanvas,
+    private val ownsCanvas: Boolean,
+    private val canvasWidth: Int,
+    private val canvasHeight: Int,
+) {
+    private val baseSaveCount: Int = native.saveCount
+    private val currentMatrix: AndroidMatrix = AndroidMatrix()
+    private val matrixStack: ArrayList<AndroidMatrix> = ArrayList(8)
 
-    actual val width: Int get() = native.width
-    actual val height: Int get() = native.height
+    actual constructor(bitmap: Bitmap) : this(AndroidCanvas(bitmap.native), true, bitmap.width, bitmap.height)
+
+    actual constructor(composeCanvas: ComposeCanvas, width: Int, height: Int) : this(
+        composeCanvas.nativeCanvas,
+        ownsCanvas = false,
+        canvasWidth = width,
+        canvasHeight = height,
+    )
+
+    actual val width: Int get() = canvasWidth
+    actual val height: Int get() = canvasHeight
+    actual val isHardwareAccelerated: Boolean get() = native.isHardwareAccelerated
     actual val saveCount: Int get() = native.saveCount
     actual val clipBounds: Rect get() = native.clipBounds.let { Rect(it.left, it.top, it.right, it.bottom) }
 
-    actual fun save(): Int = native.save()
-    actual fun saveLayer(bounds: RectF?, paint: Paint?): Int = native.saveLayer(bounds?.native, paint?.native)
-    actual fun saveLayerAlpha(bounds: RectF?, alpha: Int): Int = native.saveLayerAlpha(bounds?.native, alpha)
-    actual fun restoreToCount(count: Int) = native.restoreToCount(count)
+    actual fun save(): Int {
+        matrixStack.add(AndroidMatrix(currentMatrix))
+        return native.save()
+    }
+
+    actual fun saveLayer(bounds: RectF?, paint: Paint?): Int {
+        matrixStack.add(AndroidMatrix(currentMatrix))
+        return native.saveLayer(bounds?.native, paint?.native)
+    }
+
+    actual fun saveLayerAlpha(bounds: RectF?, alpha: Int): Int {
+        matrixStack.add(AndroidMatrix(currentMatrix))
+        return native.saveLayerAlpha(bounds?.native, alpha)
+    }
+
+    actual fun restoreToCount(count: Int) {
+        native.restoreToCount(count)
+        val targetDepth = (native.saveCount - baseSaveCount).coerceAtLeast(0)
+        if (targetDepth < matrixStack.size) {
+            currentMatrix.set(matrixStack[targetDepth])
+            while (matrixStack.size > targetDepth) {
+                matrixStack.removeAt(matrixStack.lastIndex)
+            }
+        }
+    }
 
     actual fun clipRect(rect: Rect) {
         native.clipRect(rect.left, rect.top, rect.right, rect.bottom)
@@ -82,15 +122,45 @@ internal actual class Canvas(internal val native: AndroidCanvas) {
     }
 
     actual fun clipPath(path: Path): Boolean = native.clipPath(path.native)
-    actual fun translate(dx: Float, dy: Float) = native.translate(dx, dy)
-    actual fun scale(sx: Float, sy: Float) = native.scale(sx, sy)
-    actual fun rotate(degrees: Float) = native.rotate(degrees)
-    actual fun concat(matrix: Matrix) = native.concat(matrix.native)
 
-    @Suppress("DEPRECATION") // All renderer canvases are software-backed.
-    actual fun getMatrix(matrix: Matrix) = native.getMatrix(matrix.native)
+    actual fun translate(dx: Float, dy: Float) {
+        currentMatrix.preTranslate(dx, dy)
+        native.translate(dx, dy)
+    }
 
-    actual fun setMatrix(matrix: Matrix?) = native.setMatrix(matrix?.native)
+    actual fun scale(sx: Float, sy: Float) {
+        currentMatrix.preScale(sx, sy)
+        native.scale(sx, sy)
+    }
+
+    actual fun rotate(degrees: Float) {
+        currentMatrix.preRotate(degrees)
+        native.rotate(degrees)
+    }
+
+    actual fun concat(matrix: Matrix) {
+        currentMatrix.preConcat(matrix.native)
+        native.concat(matrix.native)
+    }
+
+    actual fun getMatrix(matrix: Matrix) {
+        matrix.native.set(currentMatrix)
+    }
+
+    actual fun setMatrix(matrix: Matrix?) {
+        if (ownsCanvas) {
+            if (matrix == null) currentMatrix.reset() else currentMatrix.set(matrix.native)
+            native.setMatrix(matrix?.native)
+        } else {
+            // Preserve the caller's Compose outer transform by concatenating the relative delta.
+            val inverse = AndroidMatrix()
+            if (currentMatrix.invert(inverse)) {
+                if (matrix != null) inverse.preConcat(matrix.native)
+                native.concat(inverse)
+                if (matrix == null) currentMatrix.reset() else currentMatrix.set(matrix.native)
+            }
+        }
+    }
 
     @Suppress("DEPRECATION")
     actual fun drawPath(path: Path, paint: Paint) {
@@ -121,9 +191,8 @@ internal actual class Canvas(internal val native: AndroidCanvas) {
         return rasterPaint(paint.native, shader, bounds())
     }
 
-    @Suppress("DEPRECATION") // The raster shader samples the software canvas in device coordinates.
     private fun rasterPaint(paint: AndroidPaint, shader: Shader, bounds: AndroidRectF): AndroidPaint? {
-        val localToDevice = AndroidMatrix().also(native::getMatrix)
+        val localToDevice = AndroidMatrix(currentMatrix)
         localToDevice.mapRect(bounds)
         bounds.inset(-1f, -1f) // Include the antialiased edge of the draw.
         val clip = AndroidRectF(native.clipBounds)

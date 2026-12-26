@@ -28,15 +28,17 @@ private val readmePaint = setOf("fill", "stroke", "clip-path", "mask", "filter",
 private val conditionalSeparator = Regex("[ \\t\\r\\n]+")
 private const val SVG11_FEATURE = "http://www.w3.org/TR/SVG11/feature#"
 private val svg11Features = setOf(
-    "Structure", "BasicStructure", "ConditionalProcessing", "Image", "Style", "ViewportAttribute",
-    "Shape", "Text", "BasicText", "PaintAttribute", "BasicPaintAttribute", "OpacityAttribute",
-    "BasicGraphicsAttribute", "Marker", "ColorProfile", "Gradient", "Pattern", "Clip", "BasicClip",
-    "Mask", "Filter", "BasicFilter", "Font", "BasicFont", "Extensibility", "View", "XlinkAttribute",
+    "CoreAttribute", "Structure", "BasicStructure", "ContainerAttribute", "ConditionalProcessing", "Image", "Style",
+    "ViewportAttribute", "Shape", "Text", "BasicText", "PaintAttribute", "BasicPaintAttribute", "OpacityAttribute",
+    "GraphicsAttribute", "BasicGraphicsAttribute", "Marker", "ColorProfile", "Gradient", "Pattern", "Clip",
+    "BasicClip", "Mask", "Filter", "BasicFilter", "Font", "BasicFont", "Hyperlinking", "Extensibility", "View",
+    "XlinkAttribute", "SVG-static",
 ).mapTo(HashSet()) { SVG11_FEATURE + it }
 private const val SVG_TINY_FEATURE = "http://www.w3.org/Graphics/SVG/feature/1.2/#"
 private val svgTinyFeatures = setOf(
-    "Structure", "ConditionalProcessing", "ConditionalProcessingAttribute", "Image", "Shape",
-    "OpacityAttribute", "Gradient", "SolidColor", "TextFlow", "Font",
+    "CoreAttribute", "Structure", "ConditionalProcessing", "ConditionalProcessingAttribute", "Image", "Shape",
+    "Text", "PaintAttribute", "OpacityAttribute", "GraphicsAttribute", "Gradient", "SolidColor", "Hyperlinking",
+    "XlinkAttribute", "ViewportAttribute", "TextFlow", "Font",
 ).mapTo(HashSet()) { SVG_TINY_FEATURE + it }
 
 internal val svgRasterMimeTypes = setOf("image/png", "image/jpeg", "image/gif", "image/webp", "image/avif")
@@ -96,12 +98,13 @@ internal data class SvgViewport(
     val width: Float, val height: Float, val left: Float = 0f, val top: Float = 0f,
     val cssWidth: Float = width, val cssHeight: Float = height,
     val rootFontSize: Float = 16f,
+    val dpi: Float = 96f,
 ) {
     val diagonal: Float get() = kotlin.math.hypot(width, height) * 0.70710677f
 
     fun userCoordinates(width: Float, height: Float, left: Float = 0f, top: Float = 0f): SvgViewport =
         if (width == this.width && height == this.height && left == this.left && top == this.top) this
-        else SvgViewport(width, height, left, top, cssWidth, cssHeight, rootFontSize)
+        else SvgViewport(width, height, left, top, cssWidth, cssHeight, rootFontSize, dpi)
 }
 
 /** Selects the SVG features accepted by the parser. */
@@ -281,7 +284,11 @@ private fun parseSvg(
                 else (name == "image" || name == "feImage") && attr == "href"
             val embedded = !readme && (embeddedImage && value.startsWith("data:image/", ignoreCase = true) ||
                 name == "color-profile" && attr == "href" && value.startsWith("data:", ignoreCase = true))
-            require((embedded || value.length <= 65_536) && !attr.startsWith("on", ignoreCase = true))
+            require(embedded || value.length <= 65_536)
+            if (attr.startsWith("on", ignoreCase = true)) {
+                require(!readme)
+                continue
+            }
             if (!readme && (namespace.isNotEmpty() || rawValue != value)) preserveOriginalAttributes = true
             val key = when (namespace) {
                 "" -> attr
