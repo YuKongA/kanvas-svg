@@ -217,15 +217,26 @@ class SvgAndroidAssetCompatibilityDeviceTest {
 
     @Test
     fun legacyDefaultFontIsInheritedAndAuthorFontTakesPrecedence() {
-        fun text(family: String) = """<svg width="60" height="24"><g $family>
-            <text x="3" y="18" font-size="18">Wig</text>
-        </g></svg>""".encodeToByteArray()
+        // Pin two distinct embedded SVG fonts so OEM system font themes cannot collapse serif/monospace.
+        fun text(family: String) = """<svg width="60" height="24">
+            <defs>
+                <font horiz-adv-x="300">
+                    <font-face font-family="TestNarrow" units-per-em="1000"/>
+                    <glyph unicode="W" d="M0 0 H200 V700 H0 Z"/>
+                </font>
+                <font horiz-adv-x="900">
+                    <font-face font-family="TestWide" units-per-em="1000"/>
+                    <glyph unicode="W" d="M0 0 H800 V700 H0 Z"/>
+                </font>
+            </defs>
+            <g $family><text x="3" y="18" font-size="18">W</text></g>
+        </svg>""".encodeToByteArray()
         val parseOptions = SvgParseOptions { maxBytes = 4096 }
-        val serif = SvgRenderOptions { maxLayoutSide = 100; maxRasterSide = 60; defaultFontFamily = "serif" }
-        val mono = SvgRenderOptions { maxLayoutSide = 100; maxRasterSide = 60; defaultFontFamily = "monospace" }
-        val inherited = checkNotNull(renderSvgImage(text(""), parseOptions, serif)).bitmap.asAndroidBitmap()
-        val explicit = checkNotNull(renderSvgImage(text("font-family='serif'"), parseOptions, mono)).bitmap.asAndroidBitmap()
-        val alternate = checkNotNull(renderSvgImage(text(""), parseOptions, mono)).bitmap.asAndroidBitmap()
+        val narrow = SvgRenderOptions { maxLayoutSide = 100; maxRasterSide = 60; defaultFontFamily = "TestNarrow" }
+        val wide = SvgRenderOptions { maxLayoutSide = 100; maxRasterSide = 60; defaultFontFamily = "TestWide" }
+        val inherited = checkNotNull(renderSvgImage(text(""), parseOptions, narrow)).bitmap.asAndroidBitmap()
+        val explicit = checkNotNull(renderSvgImage(text("font-family='TestNarrow'"), parseOptions, wide)).bitmap.asAndroidBitmap()
+        val alternate = checkNotNull(renderSvgImage(text(""), parseOptions, wide)).bitmap.asAndroidBitmap()
         try {
             assertTrue(inherited.sameAs(explicit))
             assertFalse(inherited.sameAs(alternate))
