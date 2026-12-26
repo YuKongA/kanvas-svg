@@ -319,9 +319,12 @@ class SvgStaticCompletenessAndGpuTest {
         """.trimIndent().encodeToByteArray()
 
         val document = assertNotNull(parseSvgDocument(svg))
+        val beforeExecs = platformSvgFilterExecutions
         val accelerated = assertNotNull(
             document.render(SvgRenderOptions { maxRasterScale = 1f; softwareFiltering = false }),
         ).bitmap.toPixelMap()
+        val afterExecs = platformSvgFilterExecutions
+        assertEquals(4, afterExecs - beforeExecs, "All 4 SVG filters must execute on Skia GPU/SkSL path")
         val software = assertNotNull(
             document.render(SvgRenderOptions { maxRasterScale = 1f; softwareFiltering = true }),
         ).bitmap.toPixelMap()
@@ -350,5 +353,250 @@ class SvgStaticCompletenessAndGpuTest {
                 assertTrue(diff <= 1, "Interior pixel ($x,$y) channel shift $shift diff=$diff (accel=${a.toUInt().toString(16)}, sw=${s.toUInt().toString(16)})")
             }
         }
+    }
+
+    @Test
+    fun gpuLinearRgbAndHeavyPrimitivesMaintainParity() = svgRasterTest {
+        val shaderErrors = verifyAllSkslShadersCompile()
+        assertEquals(emptyList(), shaderErrors, "All SkSL filter shaders must compile cleanly: $shaderErrors")
+
+        val svg = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="160" height="96">
+              <defs>
+                <!-- Default color-interpolation-filters is linearRGB -->
+                <filter id="linBlurShadow" x="-20%" y="-20%" width="140%" height="140%">
+                  <feDropShadow dx="2" dy="2" stdDeviation="1.5" flood-color="#204080" flood-opacity="0.75"/>
+                </filter>
+                <filter id="linTransfer" x="0" y="0" width="100%" height="100%">
+                  <feComponentTransfer>
+                    <feFuncR type="gamma" amplitude="1.0" exponent="0.6" offset="0.05"/>
+                    <feFuncG type="linear" slope="0.7" intercept="0.1"/>
+                    <feFuncB type="table" tableValues="0.1 0.5 0.9"/>
+                  </feComponentTransfer>
+                </filter>
+                <filter id="linBlendMerge" x="0" y="0" width="100%" height="100%">
+                  <feFlood flood-color="#8040c0" flood-opacity="0.7" result="f"/>
+                  <feBlend in="SourceGraphic" in2="f" mode="multiply" result="b"/>
+                  <feComposite in="b" in2="SourceGraphic" operator="over"/>
+                </filter>
+                <filter id="turb" x="0" y="0" width="100%" height="100%">
+                  <feTurbulence type="fractalNoise" baseFrequency="0.08 0.12" numOctaves="3" seed="7" stitchTiles="stitch"/>
+                </filter>
+                <filter id="turbAbs" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
+                  <feTurbulence type="turbulence" baseFrequency="0.1" numOctaves="2" seed="11"/>
+                </filter>
+                <filter id="disp" x="0" y="0" width="100%" height="100%">
+                  <feTurbulence type="turbulence" baseFrequency="0.06" numOctaves="2" seed="3" result="noise"/>
+                  <feDisplacementMap in="SourceGraphic" in2="noise" scale="6" xChannelSelector="R" yChannelSelector="G"/>
+                </filter>
+                <filter id="conv" x="0" y="0" width="100%" height="100%">
+                  <feConvolveMatrix order="3" kernelMatrix="0 -1 0 -1 5 -1 0 -1 0" edgeMode="duplicate" preserveAlpha="true"/>
+                </filter>
+                <filter id="diffLight" x="0" y="0" width="100%" height="100%">
+                  <feGaussianBlur in="SourceAlpha" stdDeviation="2" result="blur"/>
+                  <feDiffuseLighting in="blur" surfaceScale="4" diffuseConstant="1.2" lighting-color="#ffd090">
+                    <feDistantLight azimuth="45" elevation="50"/>
+                  </feDiffuseLighting>
+                </filter>
+                <filter id="specLight" x="0" y="0" width="100%" height="100%">
+                  <feGaussianBlur in="SourceAlpha" stdDeviation="2" result="blur"/>
+                  <feSpecularLighting in="blur" surfaceScale="5" specularConstant="1.0" specularExponent="16" lighting-color="#ffffff">
+                    <fePointLight x="140" y="64" z="30"/>
+                  </feSpecularLighting>
+                </filter>
+                <filter id="tile" filterUnits="userSpaceOnUse" x="0" y="64" width="32" height="32" color-interpolation-filters="sRGB">
+                  <feOffset in="SourceGraphic" x="0" y="64" width="8" height="8" result="cell"/>
+                  <feTile in="cell"/>
+                </filter>
+              </defs>
+              <rect x="4" y="4" width="24" height="24" fill="#d06030" filter="url(#linBlurShadow)"/>
+              <rect x="36" y="4" width="24" height="24" fill="#806040" filter="url(#linTransfer)"/>
+              <rect x="68" y="4" width="24" height="24" fill="#c08040" fill-opacity="0.7" filter="url(#linBlendMerge)"/>
+              <rect x="100" y="4" width="24" height="24" fill="#000000" filter="url(#turb)"/>
+              <rect x="132" y="4" width="24" height="24" fill="#000000" filter="url(#turbAbs)"/>
+              <g filter="url(#disp)">
+                <rect x="4" y="36" width="12" height="24" fill="#e03030"/>
+                <rect x="16" y="36" width="12" height="24" fill="#3060e0"/>
+              </g>
+              <g filter="url(#conv)">
+                <rect x="36" y="36" width="24" height="24" fill="#609040"/>
+                <rect x="42" y="42" width="12" height="12" fill="#e0a020"/>
+              </g>
+              <circle cx="80" cy="48" r="10" fill="#ffffff" filter="url(#diffLight)"/>
+              <circle cx="144" cy="48" r="10" fill="#ffffff" filter="url(#specLight)"/>
+              <rect x="0" y="64" width="4" height="4" fill="#ff0000" filter="url(#tile)"/>
+            </svg>
+        """.trimIndent().encodeToByteArray()
+
+        val document = assertNotNull(parseSvgDocument(svg))
+        val beforeExecs = platformSvgFilterExecutions
+        val accelerated = assertNotNull(
+            document.render(SvgRenderOptions { maxRasterScale = 1f; softwareFiltering = false }),
+        ).bitmap.toPixelMap()
+        val afterExecs = platformSvgFilterExecutions
+        assertEquals(
+            10,
+            afterExecs - beforeExecs,
+            "All 10 SVG filters (linearRGB + turbulence/displacement/convolve/lighting/tile) must execute on Skia GPU/SkSL path without CPU fallback",
+        )
+        val software = assertNotNull(
+            document.render(SvgRenderOptions { maxRasterScale = 1f; softwareFiltering = true }),
+        ).bitmap.toPixelMap()
+
+        // Verify tight interior parity on linearRGB componentTransfer, blend/merge, turbulence, convolve, and tile.
+        for ((label, pt) in listOf(
+            "linTransfer" to (48 to 16),
+            "linBlendMerge" to (80 to 16),
+            "turb" to (112 to 16),
+            "turbAbs" to (144 to 16),
+            "convCenter" to (48 to 48),
+            "tile" to (18 to 82),
+        )) {
+            val a = accelerated[pt.first, pt.second].toArgb()
+            val s = software[pt.first, pt.second].toArgb()
+            for (shift in listOf(24, 16, 8, 0)) {
+                val diff = abs(((a ushr shift) and 0xff) - ((s ushr shift) and 0xff))
+                assertTrue(
+                    diff <= 3,
+                    "$label at $pt shift=$shift diff=$diff (accel=${a.toUInt().toString(16)}, sw=${s.toUInt().toString(16)})",
+                )
+            }
+        }
+
+        // Verify diffuse and specular lighting regions are visibly lit and track software reference closely.
+        var maxLightDiff = 0
+        var litDiffusePixels = 0
+        var litSpecularPixels = 0
+        for (y in 36 until 60) {
+            for (x in 68 until 92) {
+                val a = accelerated[x, y].toArgb()
+                val s = software[x, y].toArgb()
+                if (((a ushr 16) and 0xff) > 40) litDiffusePixels++
+                for (shift in listOf(24, 16, 8, 0)) {
+                    maxLightDiff = maxOf(maxLightDiff, abs(((a ushr shift) and 0xff) - ((s ushr shift) and 0xff)))
+                }
+            }
+            for (x in 132 until 156) {
+                val a = accelerated[x, y].toArgb()
+                val s = software[x, y].toArgb()
+                if (((a ushr 24) and 0xff) > 20) litSpecularPixels++
+                for (shift in listOf(24, 16, 8, 0)) {
+                    maxLightDiff = maxOf(maxLightDiff, abs(((a ushr shift) and 0xff) - ((s ushr shift) and 0xff)))
+                }
+            }
+        }
+        assertTrue(litDiffusePixels > 100, "Expected lit diffuse pixels, got $litDiffusePixels")
+        assertTrue(litSpecularPixels > 20, "Expected lit specular pixels, got $litSpecularPixels")
+        assertTrue(maxLightDiff <= 24, "Expected lighting GPU/CPU parity within 24/255 (blur kernel difference), got $maxLightDiff")
+    }
+
+    @Test
+    fun displayListCacheReusesRecordingsSafelyAcrossPanZoomAndOptions() = svgRasterTest {
+        val svg = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">
+              <style>
+                .bg { fill: #2563eb; }
+                @media (prefers-color-scheme: dark) {
+                  .bg { fill: #f97316; }
+                }
+              </style>
+              <defs>
+                <filter id="turb" x="0" y="0" width="100%" height="100%">
+                  <feTurbulence type="fractalNoise" baseFrequency="0.1" numOctaves="2" seed="5"/>
+                </filter>
+              </defs>
+              <a href="#action">
+                <rect class="bg" x="2" y="2" width="18" height="18"/>
+              </a>
+              <rect x="22" y="22" width="14" height="14" filter="url(#turb)"/>
+            </svg>
+        """.trimIndent().encodeToByteArray()
+
+        val document = assertNotNull(parseSvgDocument(svg))
+        val lightOpts = SvgRenderOptions { darkMode = false }
+        val darkOpts = SvgRenderOptions { darkMode = true }
+
+        // First draw records into display list (cache miss).
+        val firstBitmap = Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888)
+        val firstLinks = assertIs<SvgResult.Success<List<SvgLinkRegion>>>(
+            document.drawResult(firstBitmap.newCanvas().asComposeCanvas(), Size(40f, 40f), lightOpts),
+        ).value
+        assertEquals(0, document.displayListCacheHits)
+        assertEquals(1, firstLinks.size)
+        assertEquals("#action", firstLinks.single().href)
+
+        // Second draw with same options hits cached SkPicture and reproduces exact pixels & link regions.
+        val secondBitmap = Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888)
+        val secondLinks = assertIs<SvgResult.Success<List<SvgLinkRegion>>>(
+            document.drawResult(secondBitmap.newCanvas().asComposeCanvas(), Size(40f, 40f), lightOpts),
+        ).value
+        assertEquals(1, document.displayListCacheHits)
+        assertEquals(firstLinks, secondLinks)
+
+        val firstPixels = firstBitmap.asImageBitmap().toPixelMap()
+        val secondPixels = secondBitmap.asImageBitmap().toPixelMap()
+        for (y in 0 until 40) {
+            for (x in 0 until 40) {
+                assertEquals(
+                    firstPixels[x, y].toArgb(),
+                    secondPixels[x, y].toArgb(),
+                    "Cached display list replay differed at ($x,$y)",
+                )
+            }
+        }
+
+        // Replay under an outer pan + zoom Compose Canvas transform stays vector-sharp at the transformed position.
+        val zoomedBitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        val zoomedCanvas = zoomedBitmap.newCanvas().asComposeCanvas()
+        zoomedCanvas.save()
+        zoomedCanvas.translate(10f, 15f)
+        zoomedCanvas.scale(2f, 2f)
+        assertIs<SvgResult.Success<List<SvgLinkRegion>>>(
+            document.drawResult(zoomedCanvas, Size(40f, 40f), lightOpts),
+        )
+        zoomedCanvas.restore()
+        assertEquals(2, document.displayListCacheHits)
+        val zoomedPixels = zoomedBitmap.asImageBitmap().toPixelMap()
+        // Rect (2..20, 2..20) * 2 + (10, 15) -> (14..50, 19..55)
+        assertEquals(0xff2563eb.toInt(), zoomedPixels[24, 30].toArgb())
+        assertEquals(0, zoomedPixels[6, 6].toArgb())
+
+        // Different render options (darkMode=true) must record independently and never bleed light colors.
+        val darkBitmap = Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888)
+        assertIs<SvgResult.Success<List<SvgLinkRegion>>>(
+            document.drawResult(darkBitmap.newCanvas().asComposeCanvas(), Size(40f, 40f), darkOpts),
+        )
+        val darkPixels = darkBitmap.asImageBitmap().toPixelMap()
+        assertEquals(0xfff97316.toInt(), darkPixels[10, 10].toArgb())
+
+        // External callbacks: an SVG that invokes imageResolver must NOT serve stale cached pixels when the resolver changes.
+        val extSvg = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+              <image href="mem://swatch.svg" width="20" height="20"/>
+            </svg>
+        """.trimIndent().encodeToByteArray()
+        val extDoc = assertNotNull(parseSvgDocument(extSvg))
+        var currentColor = "#ff0000"
+        val resolver = SvgImageResolver {
+            SvgImageResource(
+                bytes = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect width='20' height='20' fill='$currentColor'/></svg>".encodeToByteArray(),
+                mediaType = "image/svg+xml",
+            )
+        }
+        val extOptions = SvgRenderOptions { imageResolver = resolver }
+
+        val ext1 = Bitmap.createBitmap(20, 20, Bitmap.Config.ARGB_8888)
+        assertIs<SvgResult.Success<List<SvgLinkRegion>>>(
+            extDoc.drawResult(ext1.newCanvas().asComposeCanvas(), Size(20f, 20f), extOptions),
+        )
+        assertEquals(0xffff0000.toInt(), ext1.asImageBitmap().toPixelMap()[10, 10].toArgb())
+
+        currentColor = "#00ff00"
+        val ext2 = Bitmap.createBitmap(20, 20, Bitmap.Config.ARGB_8888)
+        assertIs<SvgResult.Success<List<SvgLinkRegion>>>(
+            extDoc.drawResult(ext2.newCanvas().asComposeCanvas(), Size(20f, 20f), extOptions),
+        )
+        assertEquals(0, extDoc.displayListCacheHits, "External-callback renders must not cache stale output")
+        assertEquals(0xff00ff00.toInt(), ext2.asImageBitmap().toPixelMap()[10, 10].toArgb())
     }
 }
