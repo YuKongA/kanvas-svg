@@ -711,6 +711,10 @@ internal class SvgStyles(
                     }
                     "inline-size", "path-length", "letter-spacing", "word-spacing", "kerning", "stroke-width", "stroke-dashoffset", "text-indent" ->
                         computeFontRelativeLength(value, fontSize ?: parent?.get("font-size"), parent?.rootFontSize, mediaViewport)
+                    "tab-size" -> if (cssNumericValue(value) != null) value else {
+                        val computedLength = computeFontRelativeLength(value, fontSize ?: parent?.get("font-size"), parent?.rootFontSize, mediaViewport)
+                        if (computedLength === value) value else "${computedLength}px"
+                    }
                     "stroke-dasharray" -> fontRelativeDashLength.replace(value) { token ->
                         computeFontRelativeLength(token.value, fontSize ?: parent?.get("font-size"), parent?.rootFontSize, mediaViewport)
                     }

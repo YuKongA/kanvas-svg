@@ -83,6 +83,33 @@ class SvgTextAndForeignObjectSpecTest {
     }
 
     @Test
+    fun tabsWrapDynamicallyInheritComputedFontRelativeSizeAndSurviveTinyTabWidth() = svgRasterTest {
+        val pixels = render("""
+            <defs>
+                <font horiz-adv-x="500"><font-face font-family="WrapTab" units-per-em="1000"/>
+                    <glyph unicode="A" d="M0 0 H500 V800 H0 Z"/>
+                    <glyph unicode=" " horiz-adv-x="250"/>
+                </font>
+            </defs>
+            <g font-size="20" style="tab-size: 1em">
+                <text x="0" y="10" font-family="WrapTab" font-size="10" fill="red" style="white-space: pre">&#9;A</text>
+            </g>
+            <text x="0" y="20" font-family="WrapTab" font-size="10" fill="lime"
+                  style="inline-size: 25px; line-height: 10px; white-space: pre-wrap; tab-size: 20px">AAAA AAA&#9;A</text>
+            <text x="0" y="50" font-family="WrapTab" font-size="10" fill="blue"
+                  style="white-space: pre; tab-size: 1e-38px">&#9;A</text>
+        """, width = 40, height = 56)
+        // Inherited tab-size: 1em computed on parent font-size=20 -> 20px, NOT child 10px
+        assertEquals(0, pixels[12, 6].toArgb(), "inherited tab-size: 1em is 20px, not 10px")
+        assertEquals(0xffff0000.toInt(), pixels[22, 6].toArgb(), "inherited tab-size: 1em lands at x=20")
+        // Line 1: "AAAA" (20px), Line 2: "AAA" (15px) + \t (to 20px, +5px) + "A" (5px) = 25px -> fits on line 2 (y=22..30), NO premature wrap to line 3 (y=32..40)!
+        assertEquals(0xff00ff00.toInt(), pixels[22, 26].toArgb(), "tab recomputed on wrapped line 2 fits 'A' at x=[20..25)")
+        assertEquals(0, pixels[2, 36].toArgb(), "no premature wrap onto line 3")
+        // Tiny tab-size: 1e-38px does not overflow Float to Infinity
+        assertEquals(0xff0000ff.toInt(), pixels[2, 46].toArgb(), "tiny tab-size renders safely")
+    }
+
+    @Test
     fun nestedTextPathIsIgnoredPerSvg2() = svgRasterTest {
         val pixels = render("""
             <defs>

@@ -110,11 +110,8 @@ private class SkikoTextLayout(
             }
             val width = wrapWidth?.takeIf(Float::isFinite)
             if (hasTabs) {
-                for (chunkIndex in chunks.indices) {
-                    val indent = if (area == null && chunkIndex == 0 && width != null) {
-                        svgLength(style["text-indent"], width, viewport = viewport)
-                    } else 0f
-                    resolveTabs(pieces, chunks[chunkIndex], indent)
+                for (chunk in chunks) {
+                    if (width == null || chunk.origin.scope.onPath != null) resolveTabs(pieces, chunk, 0f)
                 }
             }
             for (adjustment in adjustments) adjustment.apply(pieces)
@@ -163,6 +160,7 @@ private class SkikoTextLayout(
                         tinyTextArea = area != null,
                         firstLineIndent = indent,
                         inlineFlow = inlineFlow,
+                        resolveTab = { index, lineOffset -> if (hasTabs) resolveTabPiece(pieces[index], lineOffset) },
                     ) { start, stop, alignmentEnd ->
                         if (alignmentEnd > start) {
                             val last = pieces[alignmentEnd - 1]
@@ -173,12 +171,10 @@ private class SkikoTextLayout(
                             (chunkIndex == chunks.lastIndex || chunks[chunkIndex + 1].origin.lineAdvance != null)
                         val lineIndent = if (start == chunk.first) indent else 0f
                         val position = inlineFlow?.position
-                        val lineChunk = TextChunk(start, stop, chunk.origin, chunk.paragraphRtl, wrapped = start != chunk.first, alignmentEnd = alignmentEnd,
+                        add(TextChunk(start, stop, chunk.origin, chunk.paragraphRtl, wrapped = start != chunk.first, alignmentEnd = alignmentEnd,
                             trailingSpaceLimit = ((position?.width ?: width) - lineIndent).takeIf { conditionalHang }, indent = lineIndent,
                             inlinePosition = position,
-                        )
-                        if (hasTabs && lineChunk.wrapped) resolveTabs(pieces, lineChunk, lineIndent)
-                        add(lineChunk)
+                        ))
                     }
                 }
             }
@@ -473,7 +469,16 @@ private class SkikoTextLayout(
             shapeDirectional(shaper, chunk, first, end, first, end, 0, pieces)
             return if (plaintext) false else null
         }
-        val bidiText = input?.text ?: chunk
+        val baseBidiText = input?.text ?: chunk
+        val bidiText = if (!hasTabs) baseBidiText else buildString(baseBidiText.length) {
+            append(baseBidiText)
+            for (index in first until end) {
+                if (characters[index].tab) {
+                    val pos = input?.offset(index - first) ?: (characters[index].offset - origin.offset)
+                    if (pos in 0 until length) this[pos] = '\t'
+                }
+            }
+        }
         val paragraphRtl = if (plaintext) plaintextParagraphRtl(bidiText) else null
         val bidiLevel = when (paragraphRtl) {
             true -> 1
@@ -690,20 +695,30 @@ private class SkikoTextLayout(
         pieces.add(piece)
     }
 
+    private fun resolveTabPiece(piece: TextPiece, lineOffset: Float) {
+        if (!piece.character.tab) return
+        val scope = piece.character.scope
+        val documentCh = if (piece.documentRun != null) {
+            scope.documentFonts?.primary?.match("0", 0, 1, false, scope.style.language, emptyList())?.let {
+                SvgFontRun.place(it, scope.font.size, false, scope.font.sizeAdjust).advance
+            }
+        } else null
+        val chAdvance = documentCh?.takeIf { it > 0f }
+            ?: scope.nativeFont.measureTextWidth("0").takeIf { it > 0f }
+            ?: (scope.usedSize * 0.5f)
+        piece.width = svgTabAdvance(
+            lineOffset + piece.dx, scope.style, piece.glyphWidth, chAdvance,
+            scope.font.letterSpacing, scope.font.wordSpacing, viewport,
+        )
+        piece.spacing = 0f
+        piece.gapAfter = 0f
+    }
+
     private fun resolveTabs(pieces: List<TextPiece>, chunk: TextChunk, indent: Float) {
         var lineOffset = indent
         for (index in chunk.first until chunk.after) {
             val piece = pieces[index]
-            if (piece.character.tab) {
-                val scope = piece.character.scope
-                val chAdvance = scope.nativeFont.measureTextWidth("0").takeIf { it > 0f } ?: (scope.usedSize * 0.5f)
-                piece.width = svgTabAdvance(
-                    lineOffset, scope.style, piece.glyphWidth, chAdvance,
-                    scope.font.letterSpacing, scope.font.wordSpacing, viewport,
-                )
-                piece.spacing = 0f
-                piece.gapAfter = 0f
-            }
+            resolveTabPiece(piece, lineOffset)
             lineOffset += piece.advance
         }
     }

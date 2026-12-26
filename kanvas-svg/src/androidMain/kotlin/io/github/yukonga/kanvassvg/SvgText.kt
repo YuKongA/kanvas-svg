@@ -401,11 +401,8 @@ private class SvgTextLayout(
         val ellipsize = overflow == "ellipsis"
         val width = wrapWidth?.takeIf(Float::isFinite)
         if (hasTabs) {
-            for (chunkIndex in chunks.indices) {
-                val indent = if (area == null && chunkIndex == 0 && width != null) {
-                    svgLength(style["text-indent"], width, viewport = viewport)
-                } else 0f
-                resolveTabs(pieces, chunks[chunkIndex], indent)
+            for (chunk in chunks) {
+                if (width == null || chunk.origin.scope.onPath != null) resolveTabs(pieces, chunk, 0f)
             }
         }
         for (adjustment in adjustments) adjustment.apply(pieces)
@@ -455,6 +452,7 @@ private class SvgTextLayout(
                     tinyTextArea = area != null,
                     firstLineIndent = indent,
                     inlineFlow = inlineFlow,
+                    resolveTab = { index, lineOffset -> if (hasTabs) resolveTabPiece(pieces[index], lineOffset) },
                 ) { start, stop, alignmentEnd ->
                     if (alignmentEnd > start) {
                         val last = pieces[alignmentEnd - 1]
@@ -465,12 +463,10 @@ private class SvgTextLayout(
                         (chunkIndex == chunks.lastIndex || chunks[chunkIndex + 1].origin.lineAdvance != null)
                     val lineIndent = if (start == chunk.first) indent else 0f
                     val position = inlineFlow?.position
-                    val lineChunk = TextChunk(start, stop, chunk.origin, chunk.paragraphRtl, wrapped = start != chunk.first, alignmentEnd = alignmentEnd,
+                    add(TextChunk(start, stop, chunk.origin, chunk.paragraphRtl, wrapped = start != chunk.first, alignmentEnd = alignmentEnd,
                         trailingSpaceLimit = ((position?.width ?: width) - lineIndent).takeIf { conditionalHang }, indent = lineIndent,
                         inlinePosition = position,
-                    )
-                    if (hasTabs && lineChunk.wrapped) resolveTabs(pieces, lineChunk, lineIndent)
-                    add(lineChunk)
+                    ))
                 }
             }
         }
@@ -807,9 +803,21 @@ private class SvgTextLayout(
             svgBidiInput(text, first, end, { if (it == end) endOffset else characters[it].offset }) { characters[it].scope.bidiScope }
         } else null
         val bidi = when {
-            input != null -> Bidi(input.text, direction)
-            !uprightRun && (rtl || Bidi.requiresBidi(content, origin.offset, endOffset)) ->
-                Bidi(content, origin.offset, null, 0, endOffset - origin.offset, direction)
+            input != null -> {
+                val bidiText = if (!hasTabs) input.text else buildString(input.text.length) {
+                    append(input.text)
+                    for (i in first until end) if (characters[i].tab) this[input.offset(i - first)] = '\t'
+                }
+                Bidi(bidiText, direction)
+            }
+            !uprightRun && (rtl || Bidi.requiresBidi(content, origin.offset, endOffset)) -> {
+                if (!hasTabs) Bidi(content, origin.offset, null, 0, endOffset - origin.offset, direction)
+                else {
+                    val copy = content.copyOfRange(origin.offset, endOffset)
+                    for (i in first until end) if (characters[i].tab) copy[characters[i].offset - origin.offset] = '\t'
+                    Bidi(copy, 0, null, 0, copy.size, direction)
+                }
+            }
             else -> null
         }
         fun levelAt(index: Int): Int = if (bidi == null) {
@@ -887,12 +895,13 @@ private class SvgTextLayout(
                 var next = after
                 var width = runWidth
                 if (runAdvances != null) {
-                    val perGlyph = spacing || wrapWidth != null || splitVertical || scope.inverted || character.rotate != 0f
+                    val perGlyph = spacing || wrapWidth != null || hasTabs || splitVertical || scope.inverted || character.rotate != 0f
                     val clusterEnd = if (perGlyph) breaks.value.following(character.offset) else contextEnd
                     width = runAdvances[character.offset]
                     next = index + 1
-                    while (next < after) {
+                    while (next < after && !character.tab) {
                         val following = characters[next]
+                        if (following.tab) break
                         val advance = runAdvances[following.offset]
                         // A zero-advance continuation can belong to the previous shaped glyph, as in lam-alef.
                         if (advance != 0f && (following.offset >= clusterEnd || following.dx != 0f ||
@@ -943,20 +952,30 @@ private class SvgTextLayout(
         return if (plaintext) bidi?.baseIsLeftToRight()?.not() ?: false else null
     }
 
+    private fun resolveTabPiece(piece: TextPiece, lineOffset: Float) {
+        if (!piece.character.tab) return
+        val scope = piece.character.scope
+        val documentCh = if (piece.documentRun != null) {
+            scope.documentFonts?.primary?.match("0", 0, 1, false, scope.style.language, emptyList())?.let {
+                SvgFontRun.place(it, scope.font.size, false, scope.font.sizeAdjust).advance
+            }
+        } else null
+        val chAdvance = documentCh?.takeIf { it > 0f }
+            ?: scope.paint.measureText("0").takeIf { it > 0f }
+            ?: (scope.paint.textSize * 0.5f)
+        piece.width = svgTabAdvance(
+            lineOffset + piece.dx, scope.style, piece.glyphWidth, chAdvance,
+            scope.font.letterSpacing, scope.font.wordSpacing, viewport,
+        )
+        piece.spacing = 0f
+        piece.gapAfter = 0f
+    }
+
     private fun resolveTabs(pieces: List<TextPiece>, chunk: TextChunk, indent: Float) {
         var lineOffset = indent
         for (index in chunk.first until chunk.after) {
             val piece = pieces[index]
-            if (piece.character.tab) {
-                val scope = piece.character.scope
-                val chAdvance = scope.paint.measureText("0").takeIf { it > 0f } ?: (scope.fontSize * 0.5f)
-                piece.width = svgTabAdvance(
-                    lineOffset, scope.style, piece.glyphWidth, chAdvance,
-                    scope.font.letterSpacing, scope.font.wordSpacing, viewport,
-                )
-                piece.spacing = 0f
-                piece.gapAfter = 0f
-            }
+            resolveTabPiece(piece, lineOffset)
             lineOffset += piece.advance
         }
     }

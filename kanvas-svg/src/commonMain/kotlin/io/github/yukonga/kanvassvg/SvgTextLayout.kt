@@ -571,6 +571,7 @@ internal inline fun wrapSvgText(
     tinyTextArea: Boolean = false,
     firstLineIndent: Float = 0f,
     inlineFlow: SvgInlineLineFlow? = null,
+    resolveTab: (Int, Float) -> Unit = { _, _ -> },
     line: (Int, Int, Int) -> Unit,
 ) {
     if (first == after) {
@@ -596,6 +597,7 @@ internal inline fun wrapSvgText(
         var used = 0f
         while (end < after) {
             val space = isSpace(end)
+            resolveTab(end, indent + used)
             val next = advance(end)
             // Tracking and explicit kerning only apply between clusters on the same line.
             val fittedWidth = used + next - gapAfter(end)
@@ -820,12 +822,13 @@ internal fun svgTabAdvance(
         svgLength(raw, fontSize, 0f, fontSize, viewport)
     }
     if (!tabWidth.isFinite() || tabWidth <= 0f) return 0f
-    val position = lineOffset.coerceAtLeast(0f)
-    val nextStop = (kotlin.math.floor((position / tabWidth).toDouble()) + 1.0) * tabWidth
+    val position = lineOffset.coerceAtLeast(0f).toDouble()
+    val width = tabWidth.toDouble()
+    val nextStop = (kotlin.math.floor(position / width) + 1.0) * width
     var shift = (nextStop - position).toFloat()
     val threshold = chAdvance * 0.5f
     if (threshold > 0f && shift < threshold) shift += tabWidth
-    return shift
+    return shift.takeIf(Float::isFinite) ?: 0f
 }
 
 internal fun svgFontStretchPercent(value: String?): Float = when (value?.lowercase()) {
