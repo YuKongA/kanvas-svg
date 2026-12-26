@@ -1664,6 +1664,7 @@ private data class TextFont(
     val italic: Boolean,
     val obliqueSkew: Float?,
     val geometricPrecision: Boolean,
+    val optimizeSpeed: Boolean,
     val sizeAdjust: SvgFontSizeAdjust?,
     val letterSpacing: Float,
     val wordSpacing: Float,
@@ -1689,6 +1690,7 @@ private data class TextFont(
         italic = style["font-style"] == "italic" || style["font-style"] == "oblique",
         obliqueSkew = style.explicitObliqueSkew(),
         geometricPrecision = style["text-rendering"].equals("geometricPrecision", ignoreCase = true),
+        optimizeSpeed = style["text-rendering"].equals("optimizeSpeed", ignoreCase = true),
         sizeAdjust = svgFontSizeAdjust(style["font-size-adjust"]),
         letterSpacing = svgLength(style["letter-spacing"], size, fontSize = size),
         wordSpacing = svgLength(style["word-spacing"], size, fontSize = size),
@@ -1699,7 +1701,7 @@ private data class TextFont(
 
     fun paint(
         resources: SvgFontResources?, manualTracking: Boolean = false, face: SvgResolvedFont? = null,
-    ): Paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+    ): Paint = Paint(if (optimizeSpeed) 0 else Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
         typeface = face ?: textTypeface(family, weight, italic, resources)
         val mergedVariations = buildMap {
             if (weight != 400) put("wght", weight.toFloat())

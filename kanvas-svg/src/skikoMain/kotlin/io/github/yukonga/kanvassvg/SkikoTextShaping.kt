@@ -47,6 +47,7 @@ internal data class SkikoTextFont(
     private val slant: FontSlant,
     private val obliqueSkew: Float?,
     private val geometricPrecision: Boolean,
+    private val optimizeSpeed: Boolean,
     val sizeAdjust: SvgFontSizeAdjust?,
     val letterSpacing: Float,
     val wordSpacing: Float,
@@ -76,6 +77,7 @@ internal data class SkikoTextFont(
         },
         obliqueSkew = style.explicitObliqueSkew(),
         geometricPrecision = style["text-rendering"].equals("geometricPrecision", ignoreCase = true),
+        optimizeSpeed = style["text-rendering"].equals("optimizeSpeed", ignoreCase = true),
         sizeAdjust = svgFontSizeAdjust(style["font-size-adjust"]),
         letterSpacing = svgLength(style["letter-spacing"], size, fontSize = size),
         wordSpacing = svgLength(style["word-spacing"], size, fontSize = size),
@@ -155,8 +157,8 @@ internal data class SkikoTextFont(
             }
         } else size
         return Font(face, adjustedSize).apply {
-            edging = FontEdging.ANTI_ALIAS
-            isSubpixel = true
+            edging = if (optimizeSpeed) FontEdging.ALIAS else FontEdging.ANTI_ALIAS
+            isSubpixel = !optimizeSpeed
             isLinearMetrics = geometricPrecision
             setBitmapsEmbedded(true)
             val selected = face.fontStyle

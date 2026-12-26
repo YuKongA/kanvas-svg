@@ -497,8 +497,9 @@ internal fun parseSvgCssFontFace(body: String, href: String?, origin: SvgNode): 
     val declarations = CssCursor(body)
     val descriptors = HashMap<String, String>()
     while (!declarations.ended) {
-        val property = declarations.until(":;").trim().lowercase()
+        val rawProperty = declarations.until(":;").trim().lowercase()
         if (declarations.take() != ':') continue
+        val property = if (rawProperty == "font-width") "font-stretch" else rawProperty
         descriptors[property] = declarations.until(";").trim()
         declarations.take()
     }

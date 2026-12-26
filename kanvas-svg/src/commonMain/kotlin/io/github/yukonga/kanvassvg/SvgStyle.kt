@@ -27,7 +27,8 @@ private val initialStyles = mapOf(
     "flood-opacity" to "1", "font-family" to "sans-serif", "font-feature-settings" to "normal",
     "font-kerning" to "auto", "font-size" to "16", "font-size-adjust" to "none",
     "font-stretch" to "normal", "font-style" to "normal", "font-variant" to "normal", "font-variant-caps" to "normal",
-    "font-variant-ligatures" to "normal", "font-variant-numeric" to "normal", "font-variation-settings" to "normal",
+    "font-variant-ligatures" to "normal", "font-variant-numeric" to "normal", "font-variant-position" to "normal",
+    "font-variant-east-asian" to "normal", "font-variation-settings" to "normal",
     "font-weight" to "400",
     "glyph-orientation-horizontal" to "0deg", "glyph-orientation-vertical" to "auto", "image-rendering" to "auto",
     "isolation" to "auto", "kerning" to "auto", "letter-spacing" to "normal", "lighting-color" to "white",
@@ -719,7 +720,7 @@ internal class SvgStyles(
                         computeFontRelativeLength(token.value, fontSize ?: parent?.get("font-size"), parent?.rootFontSize, mediaViewport)
                     }
                     "display", "visibility", "overflow", "fill-rule", "clip-rule", "stroke-linecap", "stroke-linejoin",
-                    "shape-rendering", "image-rendering",
+                    "shape-rendering", "image-rendering", "text-rendering",
                     "font-style", "font-variant", "font-stretch", "font-kerning", "text-anchor", "text-decoration", "dominant-baseline",
                     "text-decoration-style", "alignment-baseline", "baseline-shift", "paint-order", "vector-effect", "mask-type", "direction", "unicode-bidi",
                     "line-break", "overflow-wrap", "word-break", "writing-mode", "text-orientation", "enable-background",
@@ -1068,7 +1069,8 @@ private class CascadeRollback(winner: CascadedValue, alternatives: Collection<Ca
 }
 
 private val cssFontSettingProperties = setOf(
-    "font-variant-ligatures", "font-variant-numeric", "font-feature-settings", "font-variation-settings",
+    "font-variant-ligatures", "font-variant-numeric", "font-variant-position", "font-variant-east-asian",
+    "font-feature-settings", "font-variation-settings",
 )
 private val firstLetterProperties = setOf(
     "font-family", "font-size", "font-size-adjust", "font-style", "font-variant", "font-weight", "font-stretch", "font-kerning",
@@ -1836,6 +1838,7 @@ private fun styleDeclarations(
         "mask" -> maskShorthandProperties
         "mask-border" -> maskBorderDefaults.keys
         "font" -> fontShorthandProperties
+        "font-width" -> if (presentation) return emptyList() else listOf("font-stretch")
         "font-variant" -> fontVariantProperties
         "white-space" -> whiteSpaceProperties
         "vertical-align" -> verticalAlignProperties
@@ -1906,6 +1909,7 @@ private fun validatedStyleDeclarations(
     }
     val property = when (name) {
         "word-wrap" -> "overflow-wrap"
+        "font-width" -> "font-stretch"
         else -> name
     }
     if (!validStyleValue(property, value, substituted, presentation)) return emptyList()
@@ -1990,7 +1994,10 @@ private val fontShorthandProperties = listOf(
     "font-style", "font-variant", "font-variant-caps", "font-weight", "font-stretch", "font-size", "line-height", "font-family",
     "font-size-adjust", "font-kerning",
 ) + cssFontSettingProperties
-private val fontVariantProperties = listOf("font-variant", "font-variant-caps", "font-variant-ligatures", "font-variant-numeric")
+private val fontVariantProperties = listOf(
+    "font-variant", "font-variant-caps", "font-variant-ligatures", "font-variant-numeric",
+    "font-variant-position", "font-variant-east-asian",
+)
 
 private fun fontVariantDeclarations(value: String, important: Boolean): List<Declaration> {
     cssWideKeyword(value)?.let { keyword -> return fontVariantProperties.map { Declaration(it, keyword, important) } }
@@ -2001,6 +2008,8 @@ private fun fontVariantDeclarations(value: String, important: Boolean): List<Dec
         Declaration("font-variant-caps", components.caps, important),
         Declaration("font-variant-ligatures", components.ligatures, important),
         Declaration("font-variant-numeric", components.numeric, important),
+        Declaration("font-variant-position", components.position, important),
+        Declaration("font-variant-east-asian", components.eastAsian, important),
     )
 }
 
@@ -2291,6 +2300,8 @@ private fun validStyleValue(property: String, value: String, substituted: Boolea
             "auto", "smooth", "high-quality", "pixelated", "crisp-edges", "optimizespeed" -> true
             else -> value.equals("optimizeQuality", ignoreCase = true)
         }
+        "text-rendering" -> keyword == "auto" || keyword == "optimizespeed" ||
+            keyword == "optimizelegibility" || keyword == "geometricprecision"
         "paint-order" -> svgPaintOrder(value) != null
         "color-interpolation", "color-interpolation-filters" -> keyword == "auto" || keyword == "srgb" || keyword == "linearrgb"
         "filter" -> cssFilters(value) != null
@@ -2360,6 +2371,8 @@ private fun validStyleValue(property: String, value: String, substituted: Boolea
         "font-variant-caps" -> svgCapsFeatures(value) != null
         "font-variant-ligatures" -> svgLigatureFeatures(value) != null
         "font-variant-numeric" -> svgNumericFeatures(value) != null
+        "font-variant-position" -> svgPositionFeatures(value) != null
+        "font-variant-east-asian" -> svgEastAsianFeatures(value) != null
         "font-feature-settings" -> svgOpenTypeFeatures(value) != null
         "font-variation-settings" -> svgFontVariations(value) != null
         "kerning" -> keyword == "auto" || keyword == "normal" || svgLength(value, 100f, Float.NaN, viewport = geometryValidationViewport).isFinite()

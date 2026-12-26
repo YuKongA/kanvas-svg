@@ -33,15 +33,41 @@ private val capsFeatures = mapOf(
     "unicase" to mapOf("unic" to 1),
     "titling-caps" to mapOf("titl" to 1),
 )
+private val positionFeatures = mapOf(
+    "normal" to emptyMap(),
+    "sub" to mapOf("subs" to 1),
+    "super" to mapOf("sups" to 1),
+)
+private val eastAsianFeatures = mapOf(
+    "jis78" to FontVariantFeature(0, "jp78"),
+    "jis83" to FontVariantFeature(0, "jp83"),
+    "jis90" to FontVariantFeature(0, "jp90"),
+    "jis04" to FontVariantFeature(0, "jp04"),
+    "simplified" to FontVariantFeature(0, "smpl"),
+    "traditional" to FontVariantFeature(0, "trad"),
+    "full-width" to FontVariantFeature(1, "fwid"),
+    "proportional-width" to FontVariantFeature(1, "pwid"),
+    "ruby" to FontVariantFeature(2, "ruby"),
+)
 
 internal fun svgCapsFeatures(value: String): Map<String, Int>? = capsFeatures[value.trim().lowercase()]
+
+internal fun svgPositionFeatures(value: String): Map<String, Int>? = positionFeatures[value.trim().lowercase()]
+
+internal fun svgEastAsianFeatures(value: String): Map<String, Int>? = variantFeatures(value, eastAsianFeatures)
 
 internal fun svgLigatureFeatures(value: String): Map<String, Int>? =
     if (value.equals("none", ignoreCase = true)) noLigatures else variantFeatures(value, ligatureFeatures)
 
 internal fun svgNumericFeatures(value: String): Map<String, Int>? = variantFeatures(value, numericFeatures)
 
-internal data class SvgFontVariantComponents(val ligatures: String, val numeric: String, val caps: String)
+internal data class SvgFontVariantComponents(
+    val ligatures: String,
+    val numeric: String,
+    val caps: String,
+    val position: String = "normal",
+    val eastAsian: String = "normal",
+)
 
 internal fun svgFontVariantComponents(value: String): SvgFontVariantComponents? {
     if (value.equals("none", ignoreCase = true)) return SvgFontVariantComponents("none", "normal", "normal")
@@ -49,7 +75,9 @@ internal fun svgFontVariantComponents(value: String): SvgFontVariantComponents? 
     val cursor = CssCursor(value)
     val ligatures = StringBuilder()
     val numeric = StringBuilder()
+    val eastAsian = StringBuilder()
     var caps: String? = null
+    var position: String? = null
     do {
         val keyword = cursor.name()?.lowercase() ?: return null
         when (keyword) {
@@ -61,9 +89,17 @@ internal fun svgFontVariantComponents(value: String): SvgFontVariantComponents? 
                 if (numeric.isNotEmpty()) numeric.append(' ')
                 numeric.append(keyword)
             }
+            in eastAsianFeatures -> {
+                if (eastAsian.isNotEmpty()) eastAsian.append(' ')
+                eastAsian.append(keyword)
+            }
             "small-caps", "all-small-caps", "petite-caps", "all-petite-caps", "unicase", "titling-caps" -> {
                 if (caps != null) return null
                 caps = keyword
+            }
+            "sub", "super" -> {
+                if (position != null) return null
+                position = keyword
             }
             else -> return null
         }
@@ -71,8 +107,11 @@ internal fun svgFontVariantComponents(value: String): SvgFontVariantComponents? 
     } while (!cursor.ended)
     val ligatureValue = ligatures.toString().ifEmpty { "normal" }
     val numericValue = numeric.toString().ifEmpty { "normal" }
-    if (svgLigatureFeatures(ligatureValue) == null || svgNumericFeatures(numericValue) == null) return null
-    return SvgFontVariantComponents(ligatureValue, numericValue, caps ?: "normal")
+    val eastAsianValue = eastAsian.toString().ifEmpty { "normal" }
+    if (svgLigatureFeatures(ligatureValue) == null || svgNumericFeatures(numericValue) == null ||
+        svgEastAsianFeatures(eastAsianValue) == null
+    ) return null
+    return SvgFontVariantComponents(ligatureValue, numericValue, caps ?: "normal", position ?: "normal", eastAsianValue)
 }
 
 private fun variantFeatures(value: String, features: Map<String, FontVariantFeature>): Map<String, Int>? {
@@ -130,6 +169,8 @@ internal data class SvgFontFeatures(
     private val ligatures: Map<String, Int>,
     private val numeric: Map<String, Int>,
     private val caps: Map<String, Int>,
+    private val position: Map<String, Int>,
+    private val eastAsian: Map<String, Int>,
     private val overrides: Map<String, Int>,
     private val kerning: Boolean?,
 ) {
@@ -137,6 +178,8 @@ internal data class SvgFontFeatures(
         style["font-variant-ligatures"]?.let(::svgLigatureFeatures).orEmpty(),
         style["font-variant-numeric"]?.let(::svgNumericFeatures).orEmpty(),
         style["font-variant-caps"]?.let(::svgCapsFeatures).orEmpty(),
+        style["font-variant-position"]?.let(::svgPositionFeatures).orEmpty(),
+        style["font-variant-east-asian"]?.let(::svgEastAsianFeatures).orEmpty(),
         style["font-feature-settings"]?.let(::svgOpenTypeFeatures).orEmpty(),
         when {
             explicitKerning -> false
@@ -146,11 +189,15 @@ internal data class SvgFontFeatures(
     )
 
     fun resolve(disableLigatures: Boolean): Map<String, Int> {
-        if (!disableLigatures && kerning == null && ligatures.isEmpty() && numeric.isEmpty() && caps.isEmpty()) return overrides
+        if (!disableLigatures && kerning == null && ligatures.isEmpty() && numeric.isEmpty() &&
+            caps.isEmpty() && position.isEmpty() && eastAsian.isEmpty()
+        ) return overrides
         return buildMap {
             putAll(ligatures)
             putAll(numeric)
             putAll(caps)
+            putAll(position)
+            putAll(eastAsian)
             kerning?.let { put("kern", if (it) 1 else 0) }
             if (disableLigatures) {
                 put("liga", 0)

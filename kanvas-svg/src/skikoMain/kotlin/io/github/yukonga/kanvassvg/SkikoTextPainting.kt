@@ -249,7 +249,7 @@ private class SkikoTextRun(
     override fun drawColorGlyphs(canvas: Canvas, alpha: Int) {
         if (colored.isEmpty() || alpha == 0) return
         SkPaint().use { paint ->
-            paint.isAntiAlias = true
+            paint.isAntiAlias = !style["text-rendering"].equals("optimizeSpeed", ignoreCase = true)
             paint.alpha = alpha
             for (draw in colored) draw.draw(canvas, paint)
         }
