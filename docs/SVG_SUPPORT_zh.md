@@ -64,4 +64,4 @@
 
 - **共享核心（`commonMain`）**：XML/SVGZ 解析、CSS 引擎、几何与变换、滤镜 IR 与 16 位 CPU 软算参考实现、遮罩、文本/`<foreignObject>` 排版，以及 Compose `Canvas`/`DrawScope` 矢量直绘。
 - **Skiko（`skikoMain`）**：Desktop、Apple 与 Web 共享；直绘通过 `Skia Picture` 按选项/尺寸有界缓存并复用显示列表；除 `feImage` 外的 16 个 SVG 滤镜原语（含 `linearRGB` 管线与 `feTurbulence`/`feDisplacementMap`/`feConvolveMatrix`/光照等 SkSL 着色器）及全部 CSS 滤镜通过 Skia `ImageFilter` + SkSL `RuntimeEffect` 在 Compose `Canvas` 上执行零回读 GPU 滤镜层、在位图光栅化上走原生 SIMD，其余情况回退至 CPU 软算。
-- **Android（`androidMain`，`minSdk 29`）**：硬件画布安全的矩阵栈追踪、硬件画布 `RenderNode` 显示列表缓存、`TextShaper`（API 31+，API 29–30 回退），以及在硬件画布与大尺寸离屏 `HardwareRenderer` 上通过 GPU `RenderEffect`（API 31+）/ AGSL `RuntimeShader`（API 33+，含 `linearRGB`、`feTurbulence`、`feConvolveMatrix`、光照、形态学、色彩映射表与程序化置换贴图）加速滤镜，其余回退至 CPU 软算。
+- **Android（`androidMain`，`minSdk 29`）**：硬件画布安全的矩阵栈追踪、硬件画布 `RenderNode` 显示列表缓存、`TextShaper`（API 31+，API 29–30 回退），以及在硬件画布与大尺寸离屏 `HardwareRenderer` 上通过单趟 GPU `RenderEffect`（API 31+）与 API 33+ AGSL `RuntimeShader`（含两级执行器：零离屏单趟及基于 GPU `HardwareBuffer` 的多输入/逐原语子区域 AGSL，覆盖除 `feImage` 外的 16 个滤镜原语与 `linearRGB`）加速滤镜，其余回退至 CPU 软算。

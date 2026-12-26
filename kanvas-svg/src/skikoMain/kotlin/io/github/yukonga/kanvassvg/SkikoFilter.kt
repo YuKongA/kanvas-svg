@@ -64,6 +64,7 @@ internal fun verifyAllSkslShadersCompile(): List<String> {
         "SRGB_TO_LINEAR" to SvgFilterShaders.SRGB_TO_LINEAR,
         "LINEAR_TO_SRGB" to SvgFilterShaders.LINEAR_TO_SRGB,
         "LINEAR_COLOR_MATRIX" to SvgFilterShaders.LINEAR_COLOR_MATRIX,
+        "SRGB_ARITHMETIC" to SvgFilterShaders.SRGB_ARITHMETIC,
         "LINEAR_ARITHMETIC" to SvgFilterShaders.LINEAR_ARITHMETIC,
         "LINEAR_COMPOSITE" to SvgFilterShaders.LINEAR_COMPOSITE,
         "LINEAR_DROP_SHADOW" to SvgFilterShaders.LINEAR_DROP_SHADOW,

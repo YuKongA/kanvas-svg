@@ -78,6 +78,19 @@ internal object SvgFilterShaders {
         }
     """
 
+    const val SRGB_ARITHMETIC: String = """
+        uniform shader first;
+        uniform shader second;
+        uniform float4 k;
+        half4 main(float2 coord) {
+            float4 p = float4(first.eval(coord));
+            float4 q = float4(second.eval(coord));
+            float4 r = clamp(k.x * p * q + k.y * p + k.z * q + float4(k.w), 0.0, 1.0);
+            float a = r.a;
+            return half4(min(r.rgb, float3(a)), a);
+        }
+    """
+
     const val LINEAR_ARITHMETIC: String = """
         uniform shader first;
         uniform shader second;
