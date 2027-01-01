@@ -915,6 +915,16 @@ private class SvgRenderer(
         val rootViewport = viewport.copy(rootFontSize = rootStyle.rootFontSize, dpi = renderDpi)
         val background = bitmap?.takeIf { rootStyle["enable-background"] == "new" }
         rootViewportRect = RectF(0f, 0f, viewport.width, viewport.height)
+        // Paint the canvas background before applying root effects.
+        val color = rootStyle["background-color"]
+        if (color != "transparent" && rootStyle["display"] != "none") {
+            val ink = styleColor(rootStyle, "background-color", color)
+            if (ink != null && Color.alpha(ink) != 0) {
+                val area = mediaViewport ?: viewport
+                viewportPaint.color = ink
+                canvas.drawRect(0f, 0f, area.width, area.height, viewportPaint)
+            }
+        }
         imageViewBox = if (imageDepth > 0 && view?.box == null && readViewBox(root["viewBox"]) == null) {
             synthesizedImageViewBox(root, rootViewport)
         } else null

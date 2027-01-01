@@ -32,6 +32,7 @@
 | 范围 | 状态 | 说明 |
 | --- | --- | --- |
 | 形状、路径与视口 | 支持 | 全部基础形状、`<path>`（椭圆弧及 SVG Paths 草案 `B/b` bearing）、`viewBox`、`preserveAspectRatio`（含 `defer`）、Tiny 1.2 `viewport-fill`/`viewport-fill-opacity`。 |
+| 根元素 CSS 背景 | 部分支持 | 使用 `background-color` 或 `background` 指定画布底色（[CSS Backgrounds 3 §2.11.1](https://www.w3.org/TR/css-backgrounds-3/#root-background)），先于 Tiny 1.2 的 `viewport-fill` 绘制。暂不支持背景图片和嵌套 `<svg>` 元素的背景。 |
 | 变换与路径运动 | 支持 | CSS Transforms 1–2（2D、3D 投影、独立 `translate`/`rotate`/`scale`、`transform-origin`、`transform-box`、`calc()`/`%`）与 CSS Motion Path 1（`offset` 简写、`offset-path` 支持 `path()`/基本形状/`ray()`/`url(#id)`、`offset-distance`、`offset-rotate`、`offset-anchor`、`offset-position`）。 |
 | 绘制服务器、描边与标记 | 支持 | `<linearGradient>`、`<radialGradient>`（`fr`、切线外填充、`linearRGB`）、`<pattern>`（有界瓦片缓存）、Tiny 1.2 `<solidColor>`、`paint-order`、`context-fill`/`context-stroke`、`pathLength`、`non-scaling-stroke`、`miter-clip`/`arcs`、`<marker>`（`auto-start-reverse`）。 |
 | 嵌入图像（`<image>`） | 支持 | PNG、JPEG、GIF、WebP、AVIF 与嵌套 SVG（独立静态模式）；`object-fit`/`object-position`、`image-rendering`。 |

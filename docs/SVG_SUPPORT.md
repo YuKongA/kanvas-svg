@@ -32,6 +32,7 @@ Baseline: [W3C SVG 2 Candidate Recommendation](https://www.w3.org/TR/SVG2/) and 
 | Area | Status | Notes |
 | --- | --- | --- |
 | Shapes, paths & viewports | Supported | All basic shapes, `<path>` (elliptical arcs and SVG Paths draft `B/b` bearings), `viewBox`, `preserveAspectRatio` (incl. `defer`), Tiny 1.2 `viewport-fill` / `viewport-fill-opacity`. |
+| Root CSS background | Partial | Solid canvas color from `background-color` or `background` ([CSS Backgrounds 3 §2.11.1](https://www.w3.org/TR/css-backgrounds-3/#root-background)). Painted before Tiny 1.2 `viewport-fill`. Excludes background images and nested `<svg>` elements. |
 | Transforms & Motion Path | Supported | CSS Transforms 1–2 (2D, 3D projection, individual `translate`/`rotate`/`scale`, `transform-origin`, `transform-box`, `calc()`/`%`) and CSS Motion Path 1 (`offset` shorthand, `offset-path` with `path()`/basic shapes/`ray()`/`url(#id)`, `offset-distance`, `offset-rotate`, `offset-anchor`, `offset-position`). |
 | Paint servers, stroke & markers | Supported | `<linearGradient>`, `<radialGradient>` (`fr`, tangent-outside, `linearRGB`), `<pattern>` (bounded tile cache), Tiny 1.2 `<solidColor>`, `paint-order`, `context-fill`/`context-stroke`, `pathLength`, `non-scaling-stroke`, `miter-clip`/`arcs`, `<marker>` (`auto-start-reverse`). |
 | Embedded `<image>` | Supported | PNG, JPEG, GIF, WebP, AVIF, nested SVG (isolated static mode); `object-fit`/`object-position`, `image-rendering`. |
