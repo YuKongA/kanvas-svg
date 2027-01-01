@@ -31,6 +31,20 @@ class SvgCanvasBackgroundTest {
     }
 
     @Test
+    fun rootBlendUsesFragmentContentButNotTheCanvasBackground() = svgRasterTest {
+        checkCanvas(
+            """style="background:red" """,
+            """<rect width="8" height="8" fill="blue"/>
+               <rect width="16" height="8" fill="lime" style="mix-blend-mode:multiply"/>""",
+        ) {
+            // Multiply sees the blue sibling, but the red canvas is outside the fragment.
+            assertEquals(0xff000000.toInt(), it[4, 4].toArgb())
+            assertEquals(0xff00ff00.toInt(), it[12, 4].toArgb())
+            assertEquals(0xffff0000.toInt(), it[20, 4].toArgb())
+        }
+    }
+
+    @Test
     fun canvasCoversLetterboxingOutsideRootEffects() = svgRasterTest {
         checkCanvas(
             """viewBox="0 0 8 8" style="background:#fff;opacity:0.5" """,

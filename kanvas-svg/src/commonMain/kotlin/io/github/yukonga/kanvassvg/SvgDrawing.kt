@@ -917,13 +917,13 @@ private class SvgRenderer(
         rootViewportRect = RectF(0f, 0f, viewport.width, viewport.height)
         // Paint the canvas background before applying root effects.
         val color = rootStyle["background-color"]
-        if (color != "transparent" && rootStyle["display"] != "none") {
-            val ink = styleColor(rootStyle, "background-color", color)
-            if (ink != null && Color.alpha(ink) != 0) {
-                val area = mediaViewport ?: viewport
-                viewportPaint.color = ink
-                canvas.drawRect(0f, 0f, area.width, area.height, viewportPaint)
-            }
+        val canvasInk = if (color != "transparent" && rootStyle["display"] != "none") {
+            styleColor(rootStyle, "background-color", color)?.takeIf { Color.alpha(it) != 0 }
+        } else null
+        if (canvasInk != null) {
+            val area = mediaViewport ?: viewport
+            viewportPaint.color = canvasInk
+            canvas.drawRect(0f, 0f, area.width, area.height, viewportPaint)
         }
         imageViewBox = if (imageDepth > 0 && view?.box == null && readViewBox(root["viewBox"]) == null) {
             synthesizedImageViewBox(root, rootViewport)
@@ -935,6 +935,7 @@ private class SvgRenderer(
             SvgDrawing(canvas, rootViewport, background = background, target = bitmap, collectLinks = imageDepth == 0),
             null,
             rootViewportRect,
+            hasCanvasBackground = canvasInk != null,
         )
     }
 
@@ -1509,6 +1510,7 @@ private class SvgRenderer(
     private fun draw(
         node: SvgNode, drawing: SvgDrawing, inherited: SvgStyle?, viewportOverride: RectF? = null, useRoot: Boolean = false,
         resolved: SvgStyle? = null, glyphInstance: Boolean = false, template: SvgUseShadow? = null,
+        hasCanvasBackground: Boolean = false,
     ) {
         if (!glyphInstance && node.name in nonDrawing && viewportOverride == null) return
         if (!passesFontConditions(node)) return
@@ -1516,10 +1518,11 @@ private class SvgRenderer(
             val style = resolved ?: stylesFor(node).resolve(node, inherited, useRoot, template)
             val alpha = opacity(style["opacity"])
             val blend = svgBlendMode(style["mix-blend-mode"])
-            // SVG 2 §3.10: an SVG fragment blends on a transparent backdrop. The
-            // outermost bitmap is already isolated; a caller's Canvas need not be.
+            // SVG 2 §3.10: a fragment blends on a transparent backdrop. Only a root
+            // bitmap without a painted CSS canvas background already provides one.
             val isolate = style["isolation"].equals("isolate", ignoreCase = true) ||
-                node.name == "svg" && (drawing.target == null || node !== document.root) && stylesFor(node).hasBlendModes
+                node.name == "svg" && (drawing.target == null || node !== document.root || hasCanvasBackground) &&
+                    stylesFor(node).hasBlendModes
             if (style["display"] == "none" || alpha == 0f) return@visit
             if ((node.name == "svg" || node.name == "symbol") && viewBox(node, viewportOverride)?.isEmpty == true) return@visit
             val elementViewport = if (node.name == "foreignObject") {
