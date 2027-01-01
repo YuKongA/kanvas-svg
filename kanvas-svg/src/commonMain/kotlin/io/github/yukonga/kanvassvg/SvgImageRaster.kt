@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.toArgb
+import kotlin.math.roundToInt
 
 /** A clickable `<a>` link region in CSS layout coordinates of the rendered SVG. */
 public class SvgLinkRegion(
@@ -592,6 +593,25 @@ public class ParsedSvgDocument internal constructor(
     public val animationDurationMillis: Long? get() = metrics.animationDurationMillis
 
     /**
+     * Estimates the initial animation duration with [options] applied, using the same
+     * zero and indefinite values as [animationDurationMillis]. May load external CSS.
+     * A running controller can discover later changes to referenced styles.
+     */
+    public fun animationDurationMillis(options: SvgRenderOptions): Long? {
+        val defaultDuration = animationDurationMillis
+        if (input == SvgInput.Readme || !options.mayChangeSvgSelectors()) return defaultDuration
+        val smil = document.smilPlan.durationMillis ?: return null
+        return try {
+            val state = options.interactionState ?: SvgInteractionState.Empty
+            val styles = SvgInteractionStyles(this, options, options.sampleTimeMillis, state).current
+            val css = resolveCssDuration(this, options, styles, styles.cssAnimationSummary().second)
+            combinedAnimationEnd(smil, css)
+        } catch (_: IllegalArgumentException) {
+            defaultDuration
+        }
+    }
+
+    /**
      * True when pointer input can change rendering: `:hover`/`:active` selectors or SMIL event timing
      * (such as `begin="button.click"`). Drive these with [SvgAnimationController].
      */
@@ -664,6 +684,10 @@ public class ParsedSvgDocument internal constructor(
      * Takes `viewport`, `fragment`, `viewBox`, `preserveAspectRatio`, `targetId`, `renderDpi`, and stylesheets into account.
      */
     public fun measureLayoutSizeResult(options: SvgRenderOptions = SvgRenderOptions.Default): SvgResult<SvgSize> =
+        measurePreciseLayoutSizeResult(options).map { SvgSize(it.width.roundToInt(), it.height.roundToInt()) }
+
+    /** Returns the CSS layout dimensions before rounding, for computing constrained output scales. */
+    public fun measurePreciseLayoutSizeResult(options: SvgRenderOptions = SvgRenderOptions.Default): SvgResult<Size> =
         withScopedResources(options) { viewport, fonts ->
             measureSvgLayoutSizeResult(
                 document = document,
@@ -690,6 +714,10 @@ public class ParsedSvgDocument internal constructor(
                 interaction = options.interactionState,
             )
         }
+
+    /** Returns the unrounded CSS layout dimensions or null on failure. */
+    public fun measurePreciseLayoutSize(options: SvgRenderOptions = SvgRenderOptions.Default): Size? =
+        measurePreciseLayoutSizeResult(options).getOrNull()
 
     /** Convenience overload of [measureLayoutSizeResult] returning the measured [SvgSize] or null on failure. */
     public fun measureLayoutSize(options: SvgRenderOptions = SvgRenderOptions.Default): SvgSize? =
@@ -744,6 +772,22 @@ public class ParsedSvgDocument internal constructor(
      * In [SvgInput.Readme] mode, external resource callbacks and additional CSS are ignored.
      */
     public fun renderResult(options: SvgRenderOptions = SvgRenderOptions.Default): SvgResult<SvgImageRaster> =
+        renderWithScale(options, null)
+
+    /**
+     * Chooses a scale from the unrounded CSS layout size before allocating the bitmap.
+     * Layout and drawing share one resource sample. [rasterScale] must return a positive
+     * finite multiplier. The raster limits in [options] still apply.
+     */
+    public fun renderResult(
+        options: SvgRenderOptions = SvgRenderOptions.Default,
+        rasterScale: (Size) -> Float,
+    ): SvgResult<SvgImageRaster> = renderWithScale(options, rasterScale)
+
+    private fun renderWithScale(
+        options: SvgRenderOptions,
+        rasterScale: ((Size) -> Float)?,
+    ): SvgResult<SvgImageRaster> =
         withScopedResources(options) { viewport, fonts ->
             renderSvgRasterResult(
                 document = document,
@@ -753,6 +797,7 @@ public class ParsedSvgDocument internal constructor(
                 input = parseOptions.input,
                 fragment = options.fragment,
                 maxRasterScale = options.maxRasterScale,
+                rasterScale = rasterScale,
                 documentViewport = viewport,
                 imageResolver = options.imageResolver,
                 darkMode = options.darkMode,
@@ -775,6 +820,12 @@ public class ParsedSvgDocument internal constructor(
     /** Convenience overload of [renderResult] returning the rendered [SvgImageRaster] or null on failure. */
     public fun render(options: SvgRenderOptions = SvgRenderOptions.Default): SvgImageRaster? =
         renderResult(options).getOrNull()
+
+    /** Renders at a scale chosen from the CSS layout size, returning null on failure. */
+    public fun render(
+        options: SvgRenderOptions = SvgRenderOptions.Default,
+        rasterScale: (Size) -> Float,
+    ): SvgImageRaster? = renderResult(options, rasterScale).getOrNull()
 
     /**
      * Draws this SVG directly onto a Compose [ComposeCanvas] within [size], keeping vector paths,

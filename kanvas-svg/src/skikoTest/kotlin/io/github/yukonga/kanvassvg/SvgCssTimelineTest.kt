@@ -291,6 +291,7 @@ class SvgCssTimelineTest {
         for (shape in listOf(smil, css)) {
             val controller = SvgAnimationController(document(definitions + shape))
             assertNull(controller.document.animationDurationMillis, shape)
+            assertNull(controller.document.animationDurationMillis(SvgRenderOptions { darkMode = true }), shape)
             val painter = AnimatedSvgPainter(controller)
             controller.advance(0L)
             controller.advance(250_000_000L)
@@ -305,9 +306,12 @@ class SvgCssTimelineTest {
         for (sheet in listOf(null, "rect { stroke: none }")) {
             val controller = SvgAnimationController(document("""<style>@import 'extra.css';</style>""" + definitions + css))
             var loads = 0
-            val painter = AnimatedSvgPainter(controller, SvgRenderOptions {
+            val options = SvgRenderOptions {
                 styleSheetLoader = SvgStyleSheetLoader { loads++; sheet }
-            })
+            }
+            assertNull(controller.document.animationDurationMillis(options))
+            assertEquals(1, loads)
+            val painter = AnimatedSvgPainter(controller, options)
             val initialLoads = loads
             controller.advance(0L)
             controller.advance(250_000_000L)
@@ -334,6 +338,7 @@ class SvgCssTimelineTest {
                 <rect width="40" height="20" style="animation: release .25s step-end forwards"/>
             """)
             assertEquals(250L, released.animationDurationMillis)
+            assertEquals(250L, released.animationDurationMillis(SvgRenderOptions { darkMode = true }))
             val controller = SvgAnimationController(released)
             val changing = AnimatedSvgPainter(controller)
             assertEquals(Color.Red, changing.colorAt(20))

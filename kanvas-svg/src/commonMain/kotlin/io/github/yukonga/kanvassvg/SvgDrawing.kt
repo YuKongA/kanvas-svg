@@ -94,28 +94,8 @@ internal fun measureSvgDocument(parsed: ParsedSvgDocument): SvgDocumentMetrics {
         false to 0L
     }
     val dynamicReferences = metricStyles?.hasDynamicCssReferences == true
-    val smilEnd = smilPlan.durationMillis
-    // A frozen SMIL set or a forwards CSS animation can leave a different paint
-    // server active. Only references still in use after the change extend playback.
-    val cssDuration = if (dynamicReferences && smilEnd != null) {
-        val edge = metricStyles.cssReferenceChangeEndMillis
-        val end = maxOf(smilEnd, initialCssEnd ?: 0L, edge)
-        val awaitingKeyframes = metricStyles.hasViewportMediaQueries && !metricStyles.hasCssAnimations
-        val sample = CssAnimationSample(if (awaitingKeyframes) emptyMap() else null, end, rebind = awaitingKeyframes)
-        if (sampleSvgCssTimeline(parsed, SvgRenderOptions.Default, end, SvgInteractionState.Empty, sample)) {
-            sample.endMillis?.let { maxOf(edge, it) }
-        } else initialCssEnd
-    } else initialCssEnd
-    val durations = listOfNotNull(
-        smilPlan.takeIf { it.isAnimated }?.let { it.durationMillis ?: -1L },
-        if (cssAnimated || cssDuration != 0L) cssDuration ?: -1L else null,
-    )
-    // -1 marks an indefinite timeline, which makes the whole document indefinite.
-    val animationDuration = when {
-        durations.isEmpty() -> 0L
-        durations.any { it < 0L } -> null
-        else -> durations.max()
-    }
+    val cssDuration = resolveCssDuration(parsed, SvgRenderOptions.Default, metricStyles, initialCssEnd)
+    val animationDuration = combinedAnimationEnd(smilPlan.durationMillis, cssDuration)
     return SvgDocumentMetrics(
         intrinsicWidth = intrinsicWidth,
         intrinsicHeight = intrinsicHeight,
@@ -133,6 +113,29 @@ internal fun measureSvgDocument(parsed: ParsedSvgDocument): SvgDocumentMetrics {
             spec.beginSpecs.any { it is SmilTimeSpec.Event } || spec.endSpecs.any { it is SmilTimeSpec.Event }
         },
     )
+}
+
+// A frozen SMIL set or a forwards CSS animation can leave a different paint
+// server active. Only references still in use after the change extend playback.
+internal fun resolveCssDuration(
+    document: ParsedSvgDocument,
+    options: SvgRenderOptions,
+    styles: SvgStyles?,
+    initialEnd: Long?,
+): Long? {
+    if (styles?.hasDynamicCssReferences != true) return initialEnd
+    val smilEnd = document.svgDocument.smilPlan.durationMillis ?: return initialEnd
+    val edge = styles.cssReferenceChangeEndMillis
+    val end = maxOf(smilEnd, initialEnd ?: 0L, edge)
+    val awaitingKeyframes = styles.hasViewportMediaQueries && !styles.hasCssAnimations
+    val sample = CssAnimationSample(if (awaitingKeyframes) emptyMap() else null, end, rebind = awaitingKeyframes)
+    // Reuse this measurement's stylesheets so both samples see the same resources.
+    val samplingOptions = if (options.styleSheetLoader == null) options else options.newBuilder().apply {
+        styleSheetLoader = SvgStyleSheetLoader { styles.loadedStyleSheets[it] }
+    }.build()
+    val state = options.interactionState ?: SvgInteractionState.Empty
+    if (!sampleSvgCssTimeline(document, samplingOptions, end, state, sample)) return initialEnd
+    return sample.endMillis?.let { maxOf(edge, it) }
 }
 
 internal fun svgIntrinsicViewport(
@@ -292,11 +295,11 @@ internal fun measureSvgLayoutSizeResult(
     sampleTimeMillis: Long = 0L,
     cssVariables: Map<String, String> = emptyMap(),
     interaction: SvgInteractionState? = null,
-): SvgResult<SvgSize> = withMeasuredRenderer(
+): SvgResult<Size> = withMeasuredRenderer(
     document, maxBytes, maxSide, rasterSide, input, fragment, documentViewport, imageResolver,
     darkMode, fonts, styleSheetLoader, additionalCss, defaultFontFamily, defaultColor, renderDpi,
     viewBoxOverride, preserveAspectRatioOverride, targetId, softwareFiltering, sampleTimeMillis, cssVariables, interaction,
-) { _, _, width, height -> SvgSize(width.roundToInt(), height.roundToInt()) }
+) { _, _, width, height -> Size(width, height) }
 
 internal fun measureSvgElementBoundsResult(
     document: SvgDocument,
@@ -360,6 +363,7 @@ internal fun renderSvgRasterResult(
     input: SvgInput,
     fragment: String? = null,
     maxRasterScale: Float = 2f,
+    rasterScale: ((Size) -> Float)? = null,
     documentViewport: SvgViewport? = null,
     imageResolver: SvgImageResolver? = null,
     darkMode: Boolean = false,
@@ -404,7 +408,11 @@ internal fun renderSvgRasterResult(
             )
         }
         require(width >= 1f && height >= 1f) { "SVG layout size is empty: ${width}x$height" }
-        val scale = minOf(maxRasterScale, rasterSide / maxOf(width, height))
+        val requestedScale = rasterScale?.invoke(Size(width, height)) ?: maxRasterScale
+        if (!requestedScale.isFinite() || requestedScale <= 0f) {
+            throw SvgLimitException(SvgFailureReason.InvalidOptions, "Invalid raster scale: $requestedScale")
+        }
+        val scale = minOf(requestedScale, maxRasterScale, rasterSide / maxOf(width, height))
         val bitmap = Bitmap.createBitmap(
             (width * scale).roundToInt().coerceAtLeast(1), (height * scale).roundToInt().coerceAtLeast(1),
             Bitmap.Config.ARGB_8888,

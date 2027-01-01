@@ -1,5 +1,10 @@
 package io.github.yukonga.kanvassvg.example
 
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.geometry.Offset
@@ -12,6 +17,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import io.github.yukonga.kanvassvg.example.ui.screen.CoilPreview
 import io.github.yukonga.kanvassvg.example.ui.screen.OptionsScreen
 import io.github.yukonga.kanvassvg.example.ui.theme.AppColorMode
 import io.github.yukonga.kanvassvg.example.ui.theme.PageBackdropBox
@@ -328,6 +334,100 @@ class PlaygroundExampleTest {
         assertNotNull(broken.failure)
         assertTrue(broken.isDynamicDocument)
         assertEquals(RenderMode.GpuDirect, broken.renderMode)
+    }
+
+    @Test
+    fun switchingLoadersKeepsTheSelectedRenderMode() {
+        val bytes = """<svg width="40" height="20"><rect width="40" height="20"/></svg>""".encodeToByteArray()
+        val session = PlaygroundRenderSession()
+        for (mode in RenderMode.entries) {
+            val config = PlaygroundRenderConfig(renderMode = mode)
+            val coil = session.render(bytes, config.copy(loader = PreviewLoader.Coil3))
+            assertEquals(mode, coil.renderMode)
+            assertFalse(coil.isDirectDraw)
+            assertNull(coil.raster)
+            assertEquals(mode == RenderMode.Raster, assertNotNull(coil.coilInput).decoder.renderToBitmap)
+
+            val native = session.render(bytes, config)
+            assertTrue(native.reusedParsedDocument)
+            assertEquals(mode, native.renderMode)
+            assertNull(native.coilInput)
+            assertEquals(mode == RenderMode.GpuDirect, native.isDirectDraw)
+            assertEquals(mode == RenderMode.Raster, native.raster != null)
+        }
+    }
+
+    @Test
+    fun changingThemeReevaluatesPlaybackForCachedDocuments() {
+        val bytes = """<svg width="40" height="20"><style>
+            @media (prefers-color-scheme: dark) {
+                @keyframes fade { from { opacity: 1 } to { opacity: 0 } }
+                rect { animation: fade 1s linear }
+            }
+        </style><rect width="40" height="20"/></svg>""".encodeToByteArray()
+        val session = PlaygroundRenderSession()
+        val config = PlaygroundRenderConfig(loader = PreviewLoader.Coil3, renderMode = RenderMode.Raster)
+        assertEquals(RenderMode.Raster, session.render(bytes, config).renderMode)
+        val dark = session.render(bytes, config.copy(darkMode = true))
+        assertTrue(dark.reusedParsedDocument)
+        assertEquals(RenderMode.GpuDirect, dark.renderMode)
+        assertEquals(1000L, dark.animationDurationMillis)
+        assertFalse(session.render(bytes, config).isDynamicDocument)
+    }
+
+    @Test
+    fun coilKeepsAnimationsVectorAndLeavesPointerEventsToDirectDrawing() {
+        val session = PlaygroundRenderSession()
+        val config = PlaygroundRenderConfig(loader = PreviewLoader.Coil3, renderMode = RenderMode.Raster)
+        fun preview(id: String): PlaygroundRenderSnapshot {
+            val sample = SvgSampleCatalog.samples.first { it.id == id }
+            return session.render(sample.svg.encodeToByteArray(), config)
+        }
+        val animated = preview("smil-motion")
+        assertEquals(RenderMode.GpuDirect, animated.renderMode)
+        assertFalse(assertNotNull(animated.coilInput).decoder.renderToBitmap)
+        val interactive = preview("interactive-controls")
+        assertEquals(RenderMode.GpuDirect, interactive.renderMode)
+        assertNull(interactive.coilInput)
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun coilPreviewSwitchesModeAndStylesForTheSameSource() {
+        val bytes = """<svg width="40" height="20"><rect width="40" height="20"/></svg>""".encodeToByteArray()
+        val session = PlaygroundRenderSession()
+        fun preview(mode: RenderMode, color: String): CoilPreviewInput {
+            val config = PlaygroundRenderConfig(loader = PreviewLoader.Coil3, renderMode = mode, additionalCss = "rect { fill: $color }")
+            val snapshot = session.render(bytes, config)
+            assertNull(snapshot.raster)
+            return assertNotNull(snapshot.coilInput)
+        }
+        val state = mutableStateOf(preview(RenderMode.Raster, "red"))
+        var result: SvgResult<SvgSize>? = null
+        val scene = ImageComposeScene(width = 120, height = 60, density = Density(1f)) {
+            CoilPreview(state.value, ContentScale.Fit, Modifier.fillMaxSize()) { result = it }
+        }
+        try {
+            var t = 0L
+            fun checkFrame(output: SvgSize, color: Int) {
+                repeat(200) {
+                    t += 16_000_000L
+                    val frame = scene.render(t)
+                    val size = result?.getOrThrow()
+                    if (size != null && readAllPixels(frame.toComposeImageBitmap())[30 * 120 + 60] == color) {
+                        assertEquals(output, size)
+                        return
+                    }
+                    Thread.sleep(10)
+                }
+                error("Coil preview did not draw")
+            }
+            checkFrame(SvgSize(80, 40), 0xffff0000.toInt())
+            state.value = preview(RenderMode.GpuDirect, "blue")
+            checkFrame(SvgSize(120, 60), 0xff0000ff.toInt())
+        } finally {
+            scene.close()
+        }
     }
 
     @OptIn(ExperimentalComposeUiApi::class)

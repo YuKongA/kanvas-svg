@@ -121,7 +121,7 @@ public class SvgAnimationController(
     // Retain only the current direct input context, until the next context or a matching attachment.
     private var inputTimeline: PainterTimeline? = null
     private var smilEnd = smilActiveUntilMillis(document.svgDocument.smilPlan, events)
-    private var timelineEnd = combinedEnd(smilEnd, unbound.endMillis)
+    private var timelineEnd = combinedAnimationEnd(smilEnd, unbound.endMillis)
     // A draw may discover different external CSS. Publish its bounds outside the draw snapshot.
     private val timelineChanges = MutableStateFlow(0L)
     private var publishedChange by mutableLongStateOf(0L)
@@ -615,12 +615,10 @@ public class SvgAnimationController(
         }
     }
 
-    private fun combinedEnd(a: Long?, b: Long?): Long? = if (a == null || b == null) null else maxOf(a, b)
-
     private fun updateTimelineEnd() {
         var end = smilEnd
-        if (painters.isEmpty()) end = combinedEnd(end, (inputTimeline ?: unbound).endMillis)
-        else for (painter in painters) end = combinedEnd(end, painter.endMillis)
+        if (painters.isEmpty()) end = combinedAnimationEnd(end, (inputTimeline ?: unbound).endMillis)
+        else for (painter in painters) end = combinedAnimationEnd(end, painter.endMillis)
         timelineEnd = end
     }
 
@@ -645,3 +643,6 @@ public class SvgAnimationController(
         const val MAX_TIMELINE_MILLIS = Long.MAX_VALUE / 2L
     }
 }
+
+// A null end means an indefinite timeline.
+internal fun combinedAnimationEnd(a: Long?, b: Long?): Long? = if (a == null || b == null) null else maxOf(a, b)

@@ -44,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -72,6 +73,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import kotlinx.coroutines.channels.Channel
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -83,6 +85,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.yukonga.kanvassvg.SvgAnimationController
 import io.github.yukonga.kanvassvg.SvgResult
+import io.github.yukonga.kanvassvg.SvgSize
+import io.github.yukonga.kanvassvg.coil3.rememberKanvasSvgAnimation
 import io.github.yukonga.kanvassvg.rememberSvgAnimationController
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -92,6 +96,7 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import io.github.yukonga.kanvassvg.example.PlaygroundRenderConfig
 import io.github.yukonga.kanvassvg.example.PlaygroundRenderSnapshot
 import io.github.yukonga.kanvassvg.example.PreviewBackground
+import io.github.yukonga.kanvassvg.example.PreviewLoader
 import io.github.yukonga.kanvassvg.example.RenderMode
 import io.github.yukonga.kanvassvg.example.SvgSample
 import io.github.yukonga.kanvassvg.example.ZoomMode
@@ -165,9 +170,12 @@ internal fun PreviewScreen(
     val scrollBehavior = MiuixScrollBehavior()
     val backdrop = rememberBlurBackdrop()
     var showSampleSheet by rememberSaveable { mutableStateOf(false) }
+    var coilResult by remember(snapshot) { mutableStateOf<SvgResult<SvgSize>?>(null) }
+    val loading = isRendering || (snapshot?.coilInput != null && coilResult == null)
     var directDrawMs by remember(snapshot) { mutableDoubleStateOf(0.0) }
     var directDrawReplayed by remember(snapshot) { mutableStateOf(false) }
     var directDrawFailure by remember(snapshot) { mutableStateOf<SvgResult.Failure?>(null) }
+    val previewFailure = snapshot?.failure ?: coilResult?.failureOrNull() ?: directDrawFailure
     val activeSampleKey = activeSample?.id ?: "local:${localFileLabel ?: originalSourceLabel}"
     val stageTouchGuard = LocalStageTouchGuard.current
     val density = LocalDensity.current
@@ -224,22 +232,19 @@ internal fun PreviewScreen(
                             modifier = Modifier.padding(bottom = 12.dp),
                             startContent = {
                                 SvgHeroStageSection(
+                                    onCoilResult = { coilResult = it },
                                     sampleKey = activeSampleKey,
                                     snapshot = snapshot,
-                                    isRendering = isRendering,
-                                    renderMode = config.renderMode,
-                                    previewBackground = config.previewBackground,
-                                    zoomMode = config.zoomMode,
+                                    isRendering = loading,
+                                    config = config,
                                     stageHeight = 380.dp,
-                                    directDrawFailure = directDrawFailure,
+                                    failure = previewFailure,
                                     onDirectDrawMetrics = { ms, replayed, failure ->
                                         directDrawMs = ms
                                         directDrawReplayed = replayed
                                         directDrawFailure = failure
                                     },
-                                    onRenderModeChange = { onConfigChange(config.copy(renderMode = it)) },
-                                    onBackgroundChange = { onConfigChange(config.copy(previewBackground = it)) },
-                                    onZoomModeChange = { onConfigChange(config.copy(zoomMode = it)) },
+                                    onConfigChange = onConfigChange,
                                     bottomPadding = 0.dp,
                                 )
                             },
@@ -261,12 +266,12 @@ internal fun PreviewScreen(
                                     insideMargin = TwoColumnEndTitleMargin,
                                 )
                                 RenderStatusCard(
+                                    coilOutput = coilResult?.getOrNull(),
                                     snapshot = snapshot,
                                     inputModeLabel = config.inputMode.name,
-                                    renderModeLabel = (snapshot?.renderMode ?: config.renderMode).label,
                                     directDrawMs = directDrawMs,
                                     directDrawReplayed = directDrawReplayed,
-                                    directDrawFailure = directDrawFailure,
+                                    failure = previewFailure,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(LocalCardHorizontalPadding.current),
@@ -284,22 +289,19 @@ internal fun PreviewScreen(
                 } else {
                     item(key = "hero_stage") {
                         SvgHeroStageSection(
+                            onCoilResult = { coilResult = it },
                             sampleKey = activeSampleKey,
                             snapshot = snapshot,
-                            isRendering = isRendering,
-                            renderMode = config.renderMode,
-                            previewBackground = config.previewBackground,
-                            zoomMode = config.zoomMode,
+                            isRendering = loading,
+                            config = config,
                             stageHeight = 256.dp,
-                            directDrawFailure = directDrawFailure,
+                            failure = previewFailure,
                             onDirectDrawMetrics = { ms, replayed, failure ->
                                 directDrawMs = ms
                                 directDrawReplayed = replayed
                                 directDrawFailure = failure
                             },
-                            onRenderModeChange = { onConfigChange(config.copy(renderMode = it)) },
-                            onBackgroundChange = { onConfigChange(config.copy(previewBackground = it)) },
-                            onZoomModeChange = { onConfigChange(config.copy(zoomMode = it)) },
+                            onConfigChange = onConfigChange,
                             bottomPadding = 6.dp,
                         )
                     }
@@ -329,12 +331,12 @@ internal fun PreviewScreen(
 
                     item(key = "status_hero") {
                         RenderStatusCard(
+                            coilOutput = coilResult?.getOrNull(),
                             snapshot = snapshot,
                             inputModeLabel = config.inputMode.name,
-                            renderModeLabel = (snapshot?.renderMode ?: config.renderMode).label,
                             directDrawMs = directDrawMs,
                             directDrawReplayed = directDrawReplayed,
-                            directDrawFailure = directDrawFailure,
+                            failure = previewFailure,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(LocalCardHorizontalPadding.current),
@@ -500,24 +502,31 @@ private class StageSvgBounds {
 private val SpeedOptions = listOf(0.5f, 1f, 2f)
 private val SpeedLabels = listOf("0.5×", "1×", "2×")
 
+private val RenderMode.coilLabel: String
+    get() = when (this) {
+        RenderMode.GpuDirect -> "Vector"
+        RenderMode.Raster -> "Bitmap"
+    }
+
 @Composable
 private fun SvgHeroStageSection(
     sampleKey: String,
     snapshot: PlaygroundRenderSnapshot?,
     isRendering: Boolean,
-    renderMode: RenderMode,
-    previewBackground: PreviewBackground,
-    zoomMode: ZoomMode,
+    config: PlaygroundRenderConfig,
     stageHeight: Dp,
-    directDrawFailure: SvgResult.Failure?,
+    onCoilResult: (SvgResult<SvgSize>?) -> Unit,
+    failure: SvgResult.Failure?,
     onDirectDrawMetrics: (Double, Boolean, SvgResult.Failure?) -> Unit,
-    onRenderModeChange: (RenderMode) -> Unit,
-    onBackgroundChange: (PreviewBackground) -> Unit,
-    onZoomModeChange: (ZoomMode) -> Unit,
+    onConfigChange: (PlaygroundRenderConfig) -> Unit,
     bottomPadding: Dp,
     modifier: Modifier = Modifier,
 ) {
-    val renderModeLabels = remember { RenderMode.entries.map { it.label } }
+    val zoomMode = config.zoomMode
+    val loaderLabels = remember { PreviewLoader.entries.map { it.label } }
+    val renderModeLabels = remember(config.loader) {
+        RenderMode.entries.map { if (config.loader == PreviewLoader.Coil3) it.coilLabel else it.label }
+    }
     val backgroundLabels = remember { PreviewBackground.entries.map { it.label } }
     val zoomLabels = remember { ZoomMode.entries.map { it.label } }
     val stageBorderColor = MiuixTheme.colorScheme.outline.copy(alpha = 0.25f)
@@ -527,18 +536,25 @@ private fun SvgHeroStageSection(
     val doc = snapshot?.document
     val renderOptions = snapshot?.renderOptions
     val isDynamic = snapshot?.isDynamicDocument == true
-    val controller = doc?.let { parsed ->
-        rememberSvgAnimationController(
-            document = parsed,
-            autoPlay = parsed.isAnimated,
-            loop = parsed.isAnimated && parsed.animationDurationMillis != null && !parsed.isInteractive,
+    var stageVisible by remember { mutableStateOf(true) }
+    val isAnimated = snapshot?.isAnimated == true
+    val duration = snapshot?.animationDurationMillis
+    val animation = if (snapshot?.coilInput != null && isAnimated) {
+        rememberKanvasSvgAnimation(active = stageVisible, loop = duration != null)
+    } else null
+    val controller = when {
+        animation != null -> animation.controller
+        doc != null && isDynamic -> rememberSvgAnimationController(
+            document = doc,
+            autoPlay = isAnimated,
+            loop = isAnimated && duration != null && !doc.isInteractive,
         )
+        else -> null
     }
     val stageBounds = remember(doc) { StageSvgBounds() }
-    val effectiveFailure = snapshot?.failure ?: if (snapshot?.renderMode == RenderMode.GpuDirect) directDrawFailure else null
-    val hasContent = snapshot != null && effectiveFailure == null && (
-        (snapshot.renderMode == RenderMode.Raster && snapshot.raster != null) ||
-            (snapshot.renderMode == RenderMode.GpuDirect && doc != null && renderOptions != null)
+    val hasContent = snapshot != null && failure == null && (
+        snapshot.coilInput != null || snapshot.raster != null ||
+            (snapshot.isDirectDraw && doc != null && renderOptions != null)
         )
     val currentHasContent by rememberUpdatedState(hasContent)
     val currentOnDirectDrawMetrics by rememberUpdatedState(onDirectDrawMetrics)
@@ -570,7 +586,10 @@ private fun SvgHeroStageSection(
                 .height(stageHeight)
                 .squircleClip(16.dp)
                 .squircleBorder(1.dp, stageBorderColor, 16.dp)
-                .onGloballyPositioned { stageTouchGuard?.stageCoordinates = it }
+                .onGloballyPositioned {
+                    stageTouchGuard?.stageCoordinates = it
+                    stageVisible = !it.boundsInWindow().isEmpty
+                }
                 .pointerInput(controller, renderOptions, doc?.isInteractive) {
                     if (controller == null || renderOptions == null || !controller.document.isInteractive) return@pointerInput
                     val touchSlop = viewConfiguration.touchSlop
@@ -724,7 +743,7 @@ private fun SvgHeroStageSection(
             contentAlignment = Alignment.Center,
         ) {
             PreviewStageBackdrop(
-                background = previewBackground,
+                background = config.previewBackground,
                 modifier = Modifier.fillMaxSize(),
             )
 
@@ -732,15 +751,15 @@ private fun SvgHeroStageSection(
             val directDoc = doc
             val directOptions = renderOptions
             when {
-                effectiveFailure != null -> {
+                failure != null -> {
                     stageBounds.valid = false
                     StageFailureBox(
-                        failure = effectiveFailure,
+                        failure = failure,
                         modifier = Modifier.padding(16.dp),
                     )
                 }
 
-                snapshot?.renderMode == RenderMode.GpuDirect && directDoc != null && directOptions != null -> {
+                snapshot?.isDirectDraw == true && directDoc != null && directOptions != null -> {
                     val layoutW = (snapshot.layoutWidth ?: 300).coerceAtLeast(1).toFloat()
                     val layoutH = (snapshot.layoutHeight ?: 150).coerceAtLeast(1).toFloat()
                     val zoomScale = when (zoomMode) {
@@ -781,11 +800,7 @@ private fun SvgHeroStageSection(
                         stageBounds.valid = true
                         val left = baseLeft + panOffset.x
                         val top = baseTop + panOffset.y
-                        val frameOptions = if (isDynamic && controller != null) {
-                            controller.renderOptions(directOptions)
-                        } else {
-                            directOptions
-                        }
+                        val frameOptions = controller?.renderOptions(directOptions) ?: directOptions
                         val mark = TimeSource.Monotonic.markNow()
                         var outcome: SvgResult<*> = SvgResult.Success(Unit)
                         withTransform({
@@ -817,7 +832,7 @@ private fun SvgHeroStageSection(
                     }
                 }
 
-                raster != null -> {
+                raster != null || snapshot?.coilInput != null -> {
                     val scaleFactor = when (zoomMode) {
                         ZoomMode.Fit -> null
                         ZoomMode.Actual100 -> 1f
@@ -829,27 +844,27 @@ private fun SvgHeroStageSection(
                         scaleX = interactiveScale
                         scaleY = interactiveScale
                     }
-                    if (scaleFactor == null) {
-                        Image(
-                            bitmap = raster.bitmap,
-                            contentDescription = "Rendered SVG preview",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(16.dp)
-                                .then(transformModifier),
+                    val contentScale = if (scaleFactor == null) ContentScale.Fit else ContentScale.FillBounds
+                    val imageModifier = if (scaleFactor == null) {
+                        Modifier.fillMaxSize().padding(16.dp)
+                    } else {
+                        Modifier.requiredSize(
+                            width = (checkNotNull(snapshot.layoutWidth) * scaleFactor).dp,
+                            height = (checkNotNull(snapshot.layoutHeight) * scaleFactor).dp,
                         )
+                    }.then(transformModifier)
+                    val input = snapshot.coilInput
+                    if (input != null) {
+                        // A bitmap needs a new request size. Vectors can scale without restarting playback.
+                        key(zoomMode.takeIf { input.decoder.renderToBitmap }) {
+                            CoilPreview(input, contentScale, imageModifier, animation, onCoilResult)
+                        }
                     } else {
                         Image(
-                            bitmap = raster.bitmap,
+                            bitmap = checkNotNull(raster).bitmap,
                             contentDescription = "Rendered SVG preview",
-                            contentScale = ContentScale.FillBounds,
-                            modifier = Modifier
-                                .requiredSize(
-                                    width = (raster.width * scaleFactor).dp,
-                                    height = (raster.height * scaleFactor).dp,
-                                )
-                                .then(transformModifier),
+                            contentScale = contentScale,
+                            modifier = imageModifier,
                         )
                     }
                 }
@@ -905,9 +920,9 @@ private fun SvgHeroStageSection(
         if (isDynamic && doc != null && controller != null) {
             AnimationPlaybackCard(
                 controller = controller,
-                isAnimated = doc.isAnimated,
+                isAnimated = isAnimated,
                 isInteractive = doc.isInteractive,
-                durationMillis = doc.animationDurationMillis,
+                durationMillis = duration,
             )
         }
 
@@ -916,19 +931,27 @@ private fun SvgHeroStageSection(
             insideMargin = StageControlsPadding,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!isDynamic || doc?.isInteractive == false) {
+                    StageControlRow(
+                        label = "Loader",
+                        options = loaderLabels,
+                        selectedIndex = config.loader.ordinal,
+                        onSelect = { onConfigChange(config.copy(loader = PreviewLoader.entries[it])) },
+                    )
+                }
                 if (!isDynamic) {
                     StageControlRow(
                         label = "Mode",
                         options = renderModeLabels,
-                        selectedIndex = renderMode.ordinal,
-                        onSelect = { onRenderModeChange(RenderMode.entries[it]) },
+                        selectedIndex = config.renderMode.ordinal,
+                        onSelect = { onConfigChange(config.copy(renderMode = RenderMode.entries[it])) },
                     )
                 }
                 StageControlRow(
                     label = "Canvas",
                     options = backgroundLabels,
-                    selectedIndex = previewBackground.ordinal,
-                    onSelect = { onBackgroundChange(PreviewBackground.entries[it]) },
+                    selectedIndex = config.previewBackground.ordinal,
+                    onSelect = { onConfigChange(config.copy(previewBackground = PreviewBackground.entries[it])) },
                 )
                 StageControlRow(
                     label = "Zoom",
@@ -937,7 +960,7 @@ private fun SvgHeroStageSection(
                     onSelect = { index ->
                         interactiveScale = 1f
                         panOffset = Offset.Zero
-                        onZoomModeChange(ZoomMode.entries[index])
+                        onConfigChange(config.copy(zoomMode = ZoomMode.entries[index]))
                     },
                 )
             }
@@ -1284,14 +1307,13 @@ private fun StageFailureBox(
 private fun RenderStatusCard(
     snapshot: PlaygroundRenderSnapshot?,
     inputModeLabel: String,
-    renderModeLabel: String,
     directDrawMs: Double,
     directDrawReplayed: Boolean,
-    directDrawFailure: SvgResult.Failure?,
+    coilOutput: SvgSize?,
+    failure: SvgResult.Failure?,
     modifier: Modifier = Modifier,
 ) {
-    val failure = snapshot?.failure ?: if (snapshot?.renderMode == RenderMode.GpuDirect) directDrawFailure else null
-    val effectiveRenderMs = if (snapshot?.renderMode == RenderMode.GpuDirect) directDrawMs else (snapshot?.renderDurationMs ?: 0.0)
+    val effectiveRenderMs = if (snapshot?.isDirectDraw == true) directDrawMs else (snapshot?.renderDurationMs ?: 0.0)
     val targetContainer = if (failure != null) {
         PlaygroundStatusColors.errorContainer()
     } else {
@@ -1354,6 +1376,13 @@ private fun RenderStatusCard(
                 )
             }
 
+            snapshot?.coilInput != null -> {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    InfoRow(PreviewLoader.Coil3.label, snapshot.renderMode.coilLabel)
+                    InfoRow("Output", coilOutput?.let { "${it.width} × ${it.height}" } ?: "Loading…")
+                }
+            }
+
             snapshot != null -> {
                 val parseColor = PlaygroundStatusColors.pipelineParse()
                 val renderColor = PlaygroundStatusColors.pipelineRender()
@@ -1401,7 +1430,7 @@ private fun RenderStatusCard(
                                 contentColor = PlaygroundStatusColors.successContent(),
                             )
                         }
-                        BadgeLabel(renderModeLabel)
+                        BadgeLabel(snapshot.renderMode.label)
                         BadgeLabel(inputModeLabel)
                     }
                 }
@@ -1420,7 +1449,7 @@ private fun RenderStatusCard(
                     )
                     PipelineMetricColumn(
                         label = when {
-                            snapshot.renderMode != RenderMode.GpuDirect -> "Render"
+                            !snapshot.isDirectDraw -> "Render"
                             directDrawReplayed -> "Replay (CPU)"
                             else -> "Record (CPU)"
                         },
@@ -1571,7 +1600,7 @@ private fun TelemetrySection(
                     modifier = Modifier.weight(1f),
                 )
             }
-        } else if (snapshot?.renderMode == RenderMode.GpuDirect && snapshot.failure == null && layoutW != null && layoutH != null) {
+        } else if (snapshot?.isDirectDraw == true && snapshot.failure == null && layoutW != null && layoutH != null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1623,10 +1652,10 @@ private fun TelemetrySection(
                     InfoRow(label = "Size", value = "${snapshot.sourceBytesCount} B")
                 }
                 val parsedDoc = snapshot?.document
-                if (parsedDoc != null && (parsedDoc.isAnimated || parsedDoc.isInteractive)) {
+                if (parsedDoc != null && snapshot.isDynamicDocument) {
                     val dynamicSummary = buildString {
-                        if (parsedDoc.isAnimated) {
-                            val dur = parsedDoc.animationDurationMillis
+                        if (snapshot.isAnimated) {
+                            val dur = snapshot.animationDurationMillis
                             if (dur == null) {
                                 if (!parsedDoc.isInteractive) append("Looping")
                             } else if (dur > 0L) {

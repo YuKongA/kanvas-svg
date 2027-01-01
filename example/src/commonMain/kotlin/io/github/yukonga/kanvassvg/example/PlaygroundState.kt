@@ -9,6 +9,7 @@ import io.github.yukonga.kanvassvg.SvgRect
 import io.github.yukonga.kanvassvg.SvgRenderOptions
 import io.github.yukonga.kanvassvg.SvgResult
 import io.github.yukonga.kanvassvg.SvgSize
+import io.github.yukonga.kanvassvg.coil3.KanvasSvgDecoder
 import io.github.yukonga.kanvassvg.parseSvgDocumentResult
 import kotlin.time.DurationUnit
 import kotlin.time.TimeSource
@@ -16,6 +17,11 @@ import kotlin.time.TimeSource
 internal enum class RenderMode(val label: String) {
     GpuDirect("GPU Direct"),
     Raster("Raster"),
+}
+
+internal enum class PreviewLoader(val label: String) {
+    KanvasSvg("KanvasSVG"),
+    Coil3("Coil 3"),
 }
 
 internal enum class PreviewBackground(val label: String) {
@@ -55,6 +61,7 @@ internal sealed interface PlaygroundSource {
 
 internal data class PlaygroundRenderConfig(
     val renderMode: RenderMode = RenderMode.GpuDirect,
+    val loader: PreviewLoader = PreviewLoader.KanvasSvg,
     val inputMode: SvgInput = SvgInput.Default,
     val darkMode: Boolean = false,
     val maxBytes: Int = SvgParseOptions.DEFAULT_MAX_BYTES,
@@ -89,6 +96,11 @@ internal fun parseViewportInput(widthText: String, heightText: String): Viewport
     return ViewportParseResult.Valid(SvgSize(w, h))
 }
 
+internal class CoilPreviewInput(
+    val bytes: ByteArray,
+    val decoder: KanvasSvgDecoder.Factory,
+)
+
 internal class PlaygroundRenderSnapshot(
     val renderMode: RenderMode,
     val sourceBytesCount: Int,
@@ -104,10 +116,14 @@ internal class PlaygroundRenderSnapshot(
     val parseDurationMs: Double,
     val renderDurationMs: Double,
     val reusedParsedDocument: Boolean,
+    val animationDurationMillis: Long? = document?.animationDurationMillis,
+    val coilInput: CoilPreviewInput? = null,
     val preserveDynamicLock: Boolean = false,
 ) {
+    val isDirectDraw: Boolean get() = renderMode == RenderMode.GpuDirect && coilInput == null
+    val isAnimated: Boolean get() = document != null && animationDurationMillis != 0L
     val isDynamicDocument: Boolean
-        get() = document?.let { it.isAnimated || it.isInteractive } ?: preserveDynamicLock
+        get() = isAnimated || document?.isInteractive == true || preserveDynamicLock
 }
 
 /**
@@ -180,17 +196,15 @@ internal class PlaygroundRenderSession {
                     cachedMaxBytes = config.maxBytes
                     cachedDocument = document
                     lastParseDurationMs = parseDurationMs
-                    lastWasDynamic = document.isAnimated || document.isInteractive
                 }
             }
         }
 
-        val isDynamic = document.isAnimated || document.isInteractive
-        val effectiveRenderMode = if (isDynamic) RenderMode.GpuDirect else config.renderMode
         val viewportResult = parseViewportInput(config.viewportWidthText, config.viewportHeightText)
         if (viewportResult is ViewportParseResult.Invalid) {
+            lastWasDynamic = document.isAnimated || document.isInteractive
             return PlaygroundRenderSnapshot(
-                renderMode = effectiveRenderMode,
+                renderMode = if (lastWasDynamic) RenderMode.GpuDirect else config.renderMode,
                 sourceBytesCount = bytes.size,
                 intrinsicWidth = document.intrinsicWidth,
                 intrinsicHeight = document.intrinsicHeight,
@@ -219,11 +233,17 @@ internal class PlaygroundRenderSession {
             styleSheetLoader = exampleStyleSheetLoader
         }
 
-        if (effectiveRenderMode == RenderMode.GpuDirect) {
+        val duration = document.animationDurationMillis(renderOptions)
+        val isDynamic = duration != 0L || document.isInteractive
+        val effectiveRenderMode = if (isDynamic) RenderMode.GpuDirect else config.renderMode
+        val useCoil = config.loader == PreviewLoader.Coil3 && !document.isInteractive
+        lastWasDynamic = isDynamic
+        if (useCoil || effectiveRenderMode == RenderMode.GpuDirect) {
             val measured = document.measureLayoutSizeResult(renderOptions)
             return when (measured) {
                 is SvgResult.Failure -> PlaygroundRenderSnapshot(
                     renderMode = effectiveRenderMode,
+                    animationDurationMillis = duration,
                     sourceBytesCount = bytes.size,
                     intrinsicWidth = document.intrinsicWidth,
                     intrinsicHeight = document.intrinsicHeight,
@@ -241,6 +261,7 @@ internal class PlaygroundRenderSession {
 
                 is SvgResult.Success -> PlaygroundRenderSnapshot(
                     renderMode = effectiveRenderMode,
+                    animationDurationMillis = duration,
                     sourceBytesCount = bytes.size,
                     intrinsicWidth = document.intrinsicWidth,
                     intrinsicHeight = document.intrinsicHeight,
@@ -249,6 +270,14 @@ internal class PlaygroundRenderSession {
                     renderOptions = renderOptions,
                     layoutWidth = measured.value.width,
                     layoutHeight = measured.value.height,
+                    coilInput = if (useCoil) {
+                        val decoder = KanvasSvgDecoder.Factory(
+                            renderToBitmap = effectiveRenderMode == RenderMode.Raster,
+                            parseOptions = parseOptions,
+                            renderOptions = renderOptions,
+                        )
+                        CoilPreviewInput(bytes, decoder)
+                    } else null,
                     raster = null,
                     failure = null,
                     parseDurationMs = parseDurationMs,
@@ -265,6 +294,7 @@ internal class PlaygroundRenderSession {
         return when (renderResult) {
             is SvgResult.Success -> PlaygroundRenderSnapshot(
                 renderMode = effectiveRenderMode,
+                animationDurationMillis = duration,
                 sourceBytesCount = bytes.size,
                 intrinsicWidth = document.intrinsicWidth,
                 intrinsicHeight = document.intrinsicHeight,
@@ -282,6 +312,7 @@ internal class PlaygroundRenderSession {
 
             is SvgResult.Failure -> PlaygroundRenderSnapshot(
                 renderMode = effectiveRenderMode,
+                animationDurationMillis = duration,
                 sourceBytesCount = bytes.size,
                 intrinsicWidth = document.intrinsicWidth,
                 intrinsicHeight = document.intrinsicHeight,
